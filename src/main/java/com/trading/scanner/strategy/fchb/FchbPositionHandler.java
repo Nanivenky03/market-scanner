@@ -117,7 +117,9 @@ public class FchbPositionHandler implements StrategyPositionHandler {
                 if (parameters != null && parameters.containsKey("stock5mVwap")) {
                     try {
                         vwap = Double.parseDouble(parameters.get("stock5mVwap"));
-                    } catch (NumberFormatException ignored) {
+                    } catch (NumberFormatException ex) {
+                        log.warn("[FCHB] Invalid stock5mVwap parameter '{}': {}; using the 1M candle VWAP",
+                                parameters.get("stock5mVwap"), ex.getMessage());
                     }
                 }
                 if (vwap != null && vwap > 0.0 && currentLtp < vwap
@@ -133,7 +135,9 @@ public class FchbPositionHandler implements StrategyPositionHandler {
                         if (ema9 < ema21 && currentLtp < position.entryPrice()) {
                             return PositionAction.fullExit("MOMENTUM_EXHAUSTION_EXIT");
                         }
-                    } catch (NumberFormatException ignored) {
+                    } catch (NumberFormatException ex) {
+                        log.warn("[FCHB] Invalid ema9/ema21 parameters ('{}', '{}'): {}; momentum exit not evaluated",
+                                parameters.get("ema9"), parameters.get("ema21"), ex.getMessage());
                     }
                 }
             }

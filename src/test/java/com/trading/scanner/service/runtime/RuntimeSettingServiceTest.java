@@ -283,4 +283,27 @@ class RuntimeSettingServiceTest {
             com.trading.scanner.risk.BrokerChargesCalculator.setActiveBroker(before);
         }
     }
+
+    @Test
+    void applyConfiguredChargesBroker_givesPaperAndLiveTheirOwnModels() {
+        com.trading.scanner.risk.BrokerChargesCalculator.BrokerModel before =
+                com.trading.scanner.risk.BrokerChargesCalculator.getActiveBroker();
+        try {
+            when(repository.findByNameAndIsActiveTrue("trading.broker.paper"))
+                    .thenReturn(Optional.of(RuntimeSetting.builder()
+                            .name("trading.broker.paper").value("KOTAK_NEO").valueType("STRING").isActive(true).build()));
+            when(repository.findByNameAndIsActiveTrue("trading.broker.live"))
+                    .thenReturn(Optional.of(RuntimeSetting.builder()
+                            .name("trading.broker.live").value("ANGEL_ONE").valueType("STRING").isActive(true).build()));
+
+            service.applyConfiguredChargesBroker();
+
+            assertEquals(com.trading.scanner.risk.BrokerChargesCalculator.BrokerModel.KOTAK_NEO,
+                    com.trading.scanner.risk.BrokerChargesCalculator.modelFor(com.trading.scanner.risk.model.PortfolioMode.PAPER));
+            assertEquals(com.trading.scanner.risk.BrokerChargesCalculator.BrokerModel.ANGEL_ONE,
+                    com.trading.scanner.risk.BrokerChargesCalculator.modelFor(com.trading.scanner.risk.model.PortfolioMode.LIVE));
+        } finally {
+            com.trading.scanner.risk.BrokerChargesCalculator.setActiveBroker(before);
+        }
+    }
 }

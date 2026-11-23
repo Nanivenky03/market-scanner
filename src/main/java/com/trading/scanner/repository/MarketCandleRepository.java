@@ -74,6 +74,19 @@ public interface MarketCandleRepository
                         CandleTimeframe timeframe,
                         LocalDateTime candleTime);
 
+        /**
+         * Deletes at most {@code limit} candles of one timeframe older than the cutoff, in its own transaction, so a
+         * large purge is a series of short deletes instead of one huge one. candle_time is stored as ISO text.
+         */
+        @org.springframework.data.jpa.repository.Modifying
+        @org.springframework.transaction.annotation.Transactional(propagation = org.springframework.transaction.annotation.Propagation.REQUIRES_NEW)
+        @Query(nativeQuery = true, value = "delete from market_candles where id in ("
+                        + "select id from market_candles where timeframe = :timeframe and candle_time < :cutoff limit :limit)")
+        int deleteChunkByTimeframeAndCandleTimeBefore(
+                        @Param("timeframe") String timeframe,
+                        @Param("cutoff") String cutoff,
+                        @Param("limit") int limit);
+
         long deleteByCandleTimeBetween(
                         LocalDateTime from,
                         LocalDateTime to);

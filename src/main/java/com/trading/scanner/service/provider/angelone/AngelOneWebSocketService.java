@@ -60,6 +60,7 @@ public class AngelOneWebSocketService {
     private volatile long messagesSent;
     private volatile long subscriptionsSent;
     private volatile long parsedTicksReceived;
+    private final java.util.concurrent.atomic.AtomicInteger corruptTickDiagnostics = new java.util.concurrent.atomic.AtomicInteger();
     private volatile long parserFailures;
 
     private final Object heartbeatLock = new Object();
@@ -126,7 +127,7 @@ public class AngelOneWebSocketService {
             try {
                 webSocket.abort();
             } catch (Exception e) {
-                // ignore
+                log.warn("[WS] abort() of the failed websocket also failed: {}", e.getMessage());
             }
             webSocket = null;
         }
@@ -303,14 +304,26 @@ public class AngelOneWebSocketService {
         }
 
         try {
-            liveMarketCandleService.ingestTick(
+            LiveMarketCandleService.IngestResult result = liveMarketCandleService.ingestTick(
                     new LiveMarketCandleService.TickInput(
                             tick.symbol(),
                             tick.exchange(),
                             tick.tickTime(),
                             tick.lastPrice(),
                             tick.lastTradedQuantity(),
-                            tick.volumeTradedForDay()));
+                            tick.volumeTradedForDay(),
+                            tick.closePrice()));
+
+            // Root-cause evidence for corrupt ticks: which feed fields carried them (first 200 per run).
+            if (result != null && !result.accepted() && result.message() != null
+                    && result.message().startsWith("Rejected corrupt tick")
+                    && corruptTickDiagnostics.incrementAndGet() <= 200) {
+                log.warn("[TICK_GUARD] raw fields of rejected tick: symbol={} token={} mode={} exchangeType={} "
+                        + "seq={} lastPriceRaw={} exchangeTimestamp={} dayVolume={}",
+                        tick.symbol(), tick.brokerToken(), tick.subscriptionMode(), tick.exchangeType(),
+                        tick.sequenceNumber(), tick.lastPriceRaw(), tick.exchangeTimestamp(),
+                        tick.volumeTradedForDay());
+            }
 
             parsedTicksReceived++;
         } catch (Exception ex) {

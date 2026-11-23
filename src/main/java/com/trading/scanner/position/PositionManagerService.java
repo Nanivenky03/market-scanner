@@ -114,6 +114,14 @@ public class PositionManagerService {
     }
 
     /**
+     * True when a price is absurd against the position's entry (more than 2.5x or less than 0.2x).
+     * Shared by the conductor (checked before any stop or target) and {@link #processTick}.
+     */
+    public static boolean isOutlierTick(Double entryPrice, double ltp) {
+        return entryPrice != null && (ltp > entryPrice * 2.5 || ltp < entryPrice * 0.2);
+    }
+
+    /**
      * Evaluates a real-time price tick for an open position with corrupt tick defense
      * and 2-tick confirmation filter on sudden trigger breaches.
      */
@@ -130,7 +138,7 @@ public class PositionManagerService {
                 log.warn("[{}] Discarded corrupt/outlier tick for symbol={}: ltp={}", mode, symbol, ltp);
                 return PositionAction.hold();
             }
-            if (position.entryPrice() != null && (ltp > position.entryPrice() * 2.5 || ltp < position.entryPrice() * 0.2)) {
+            if (isOutlierTick(position.entryPrice(), ltp)) {
                 log.warn("[{}] Discarded extreme outlier tick for symbol={}: ltp={} vs entry={}", mode, symbol, ltp, position.entryPrice());
                 return PositionAction.hold();
             }
@@ -315,7 +323,8 @@ public class PositionManagerService {
 
                 double partialPnl = calculatePnl(position, currentPrice, exitQty);
                 double partialTurnover = exitQty * currentPrice;
-                double partialFriction = com.trading.scanner.risk.BrokerChargesCalculator.calculateSellLegCharges(partialTurnover);
+                double partialFriction = com.trading.scanner.risk.BrokerChargesCalculator.calculateSellLegCharges(
+                        partialTurnover, com.trading.scanner.risk.BrokerChargesCalculator.modelFor(mode));
 
                 riskEngine.recordPartialExit(mode, partialPnl);
                 riskEngine.recordFrictionIncurred(mode, partialFriction);

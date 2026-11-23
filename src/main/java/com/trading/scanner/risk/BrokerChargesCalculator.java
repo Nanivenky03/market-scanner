@@ -1,5 +1,10 @@
 package com.trading.scanner.risk;
 
+import com.trading.scanner.risk.model.PortfolioMode;
+
+import java.util.Map;
+import java.util.concurrent.ConcurrentHashMap;
+
 /**
  * Institutional statutory charges and broker fee calculator for Indian equity intraday trading.
  * Supports multiple broker fee structures (Angel One, Kotak Neo, Shoonya)
@@ -17,12 +22,34 @@ public final class BrokerChargesCalculator {
     // Angel One is the market-data provider only. Startup wires the runtime setting over this default.
     private static volatile BrokerModel activeBroker = BrokerModel.KOTAK_NEO;
 
+    private static final Map<PortfolioMode, BrokerModel> MODE_MODELS = new ConcurrentHashMap<>();
+
+    /** Sets the process default model and forgets any per-mode overrides (they are set again after this). */
     public static void setActiveBroker(BrokerModel model) {
         activeBroker = (model != null) ? model : BrokerModel.KOTAK_NEO;
+        MODE_MODELS.clear();
     }
 
     public static BrokerModel getActiveBroker() {
         return activeBroker;
+    }
+
+    // Paper and live trading use different brokers (trading.broker.paper / trading.broker.live), so each mode
+    // has its own model; a mode without one falls back to the process default above.
+    public static void setModelForMode(PortfolioMode mode, BrokerModel model) {
+        if (mode != null && model != null) {
+            MODE_MODELS.put(mode, model);
+        }
+    }
+
+    public static BrokerModel modelFor(PortfolioMode mode) {
+        BrokerModel model = mode == null ? null : MODE_MODELS.get(mode);
+        return model != null ? model : activeBroker;
+    }
+
+    /** Test hook: forget the per-mode models. */
+    public static void clearModeModels() {
+        MODE_MODELS.clear();
     }
 
     private BrokerChargesCalculator() {

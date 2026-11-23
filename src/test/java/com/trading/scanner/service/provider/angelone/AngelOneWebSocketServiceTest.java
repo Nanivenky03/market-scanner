@@ -84,7 +84,8 @@ class AngelOneWebSocketServiceTest {
                         LocalDateTime.of(2026, 7, 10, 10, 0),
                         1770.90,
                         25L,
-                        100000L));
+                        100000L,
+                        1760.0));   // the tick's previous close, handed to the corrupt-tick guard
         assertEquals(1L, angelOneWebSocketService.status().parsedTicksReceived());
         assertEquals(0L, angelOneWebSocketService.status().parserFailures());
     }

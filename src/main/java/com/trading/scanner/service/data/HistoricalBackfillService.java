@@ -113,6 +113,14 @@ public class HistoricalBackfillService {
     @Autowired(required = false)
     private AngelOneMarketDataProvider provider;
 
+    /** The backfill runs at low priority on the shared Angel One limiter: EOD, repairs and execution go first. */
+    @Autowired(required = false)
+    private com.trading.scanner.service.provider.angelone.AngelOneApiExecutor apiExecutor;
+
+    private <T> T lowPriority(java.util.function.Supplier<T> call) {
+        return apiExecutor != null ? apiExecutor.runAtLowPriority(call) : call.get();
+    }
+
     @Value("${backup.directory:backups}")
     private String backupDirectory;
 
@@ -546,7 +554,7 @@ public class HistoricalBackfillService {
         {
             try {
                 List<DailyBarDto> bars = callWithSessionRefresh(run,
-                        () -> provider.fetchHistoricalBars(target.symbol(), from, to));
+                        () -> lowPriority(() -> provider.fetchHistoricalBars(target.symbol(), from, to)));
                 run.apiCalls.incrementAndGet();
                 onApiSuccess(run);
                 writeRaw(run, Paths.get("daily", target.symbol() + ".json"), bars);
@@ -625,7 +633,7 @@ public class HistoricalBackfillService {
 
         try {
             AngelOneMarketDataProvider.HistoricalOneMinuteFetch fetch = callWithSessionRefresh(run,
-                    () -> provider.fetchHistoricalOneMinuteForBackfill(symbol, from, to));
+                    () -> lowPriority(() -> provider.fetchHistoricalOneMinuteForBackfill(symbol, from, to)));
             run.apiCalls.incrementAndGet();
             onApiSuccess(run);
             String rawName = from.equals(to) ? from.toString() : from + "_" + to;
@@ -881,7 +889,7 @@ public class HistoricalBackfillService {
             try {
                 f.get();
             } catch (Exception ignored) {
-                // each derive task records its own failure
+                // intentional: each derive task records its own failure
             }
         }
     }

@@ -834,7 +834,10 @@ public void onApplicationReady() {
                                 if (premarketLive != null && premarketLive.getStatus() == WorkflowStatus.Status.SUCCESS) {
                                         dependsOnId = premarketLive.getWorkflowId();
                                 }
-                        } catch (Exception ignored) {
+                        } catch (Exception ex) {
+                                log.warn("[MARKET_HOURS] Could not read premarket-live-start workflow for {}: {}; "
+                                                + "market-hours stage starts without a dependency",
+                                                today, ex.getMessage());
                         }
 
                         WorkflowStatus marketHoursWorkflow = workflowStatusService.prepareForDaily(

@@ -114,7 +114,7 @@ class VolumeBaselineServiceTest {
                         stockPrices.add(stockPrice("ONGC", d, 1000));
                 }
 
-                when(tradingCalendar.isTradingDay(completedDate)).thenReturn(true);
+                when(tradingCalendar.isTradingDay(any())).thenReturn(true);   // every history date is a regular session
                 when(tradingCalendar.nextTradingDay(completedDate)).thenReturn(effectiveDate);
                 when(timeProvider.nowDateTime()).thenReturn(computedAt);
 

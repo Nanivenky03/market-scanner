@@ -70,6 +70,13 @@ public class PreMarketWorkflowService {
         this.stockPriceRepository = repository;
     }
 
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private NseFlagService nseFlagService;
+
+    void setNseFlagService(NseFlagService nseFlagService) {
+        this.nseFlagService = nseFlagService;
+    }
+
     private final org.springframework.beans.factory.ObjectProvider<com.trading.scanner.risk.RiskEngine> riskEngineProvider;
     private final org.springframework.beans.factory.ObjectProvider<com.trading.scanner.position.PositionManagerService> positionManagerServiceProvider;
     private final org.springframework.beans.factory.ObjectProvider<com.trading.scanner.service.provider.angelone.AngelOneMarketDataProvider> angelOneMarketDataProvider;
@@ -177,6 +184,16 @@ public class PreMarketWorkflowService {
                 log.warn("Official NSE holiday refresh failed during morning maintenance: {}", ex.getMessage());
             }
 
+            // Daily NSE flags (F&O ban, corporate actions, results meetings): independent of the holiday refresh
+            // and of each other; a failure is logged inside and never blocks the day.
+            if (nseFlagService != null && tradingCalendar.isTradingDay(today)) {
+                try {
+                    nseFlagService.refresh(today);
+                } catch (Exception ex) {
+                    log.error("NSE flag refresh failed during morning maintenance: {}", ex.getMessage(), ex);
+                }
+            }
+
             if (!tradingCalendar.isTradingDay(today)) {
                 log.info(
                         "Today ({}) is not a trading day (Weekend / NSE Holiday). Skipping daily pre-market workflows.",
@@ -191,21 +208,24 @@ public class PreMarketWorkflowService {
 
                 // Fail-safe daily reset for Risk Engine and Position Manager
                 try {
-                    com.trading.scanner.risk.RiskEngine re = riskEngineProvider.getIfAvailable();
+                    com.trading.scanner.risk.RiskEngine re = riskEngineProvider != null ? riskEngineProvider.getIfAvailable() : null;
                     if (re != null) {
                         re.resetForNewDay(today);
                     }
                 } catch (Exception ex) {
-                    log.warn("RiskEngine resetForNewDay warning: {}", ex.getMessage());
+                    log.error("RiskEngine resetForNewDay FAILED: {}", ex.getMessage(), ex);
+                    throw new IllegalStateException("trading-day-init failed: risk reset failed", ex);
                 }
 
                 try {
-                    com.trading.scanner.position.PositionManagerService pms = positionManagerServiceProvider.getIfAvailable();
+                    com.trading.scanner.position.PositionManagerService pms = positionManagerServiceProvider != null
+                            ? positionManagerServiceProvider.getIfAvailable() : null;
                     if (pms != null) {
                         pms.resetForNewDay(today);
                     }
                 } catch (Exception ex) {
-                    log.warn("PositionManagerService resetForNewDay warning: {}", ex.getMessage());
+                    log.error("PositionManagerService resetForNewDay FAILED: {}", ex.getMessage(), ex);
+                    throw new IllegalStateException("trading-day-init failed: position manager reset failed", ex);
                 }
 
                 return "Trading day initialized successfully for date: " + today;

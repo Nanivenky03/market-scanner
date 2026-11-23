@@ -225,6 +225,44 @@ class LiveStrategyExecutionConductorTest {
     }
 
     @Test
+    @DisplayName("processIncomingTick ignores a corrupt low tick: no resting stop is fired, no exit, no state update")
+    void processIncomingTick_whenCorruptLowTick_shouldNotFireStop() {
+        PositionSnapshot pos = new PositionSnapshot(
+                102, 2, "RELIANCE", "NSE", "LONG", 30, 30, 2500.0, 2480.0, 2515.0, 2490.0, false, 2500.0, today.atTime(9, 35));
+        when(positionManagerService.getPosition(PortfolioMode.PAPER, "RELIANCE")).thenReturn(pos);
+
+        conductor.processIncomingTick("RELIANCE", "NSE", 0.01, today.atTime(10, 5));
+
+        verifyNoInteractions(simulatedOrderAdapter);
+        verifyNoInteractions(orderExecutionService);
+        verify(positionManagerService, never()).processTick(any(), any(), anyDouble(), any());
+    }
+
+    @Test
+    @DisplayName("processIncomingTick ignores a corrupt high tick: Target 1 is not booked on garbage")
+    void processIncomingTick_whenCorruptHighTick_shouldNotBookTarget1() {
+        PositionSnapshot pos = new PositionSnapshot(
+                103, 2, "HDFCBANK", "NSE", "LONG", 40, 40, 1600.0, 1580.0, 1614.7, 1590.0, false, 1605.0, today.atTime(9, 35));
+        when(positionManagerService.getPosition(PortfolioMode.PAPER, "HDFCBANK")).thenReturn(pos);
+
+        conductor.processIncomingTick("HDFCBANK", "NSE", 5_629_499.0, today.atTime(10, 12));
+
+        verify(orderExecutionService, never()).executeTarget1PartialExit(any(), any(), anyDouble());
+        verifyNoInteractions(simulatedOrderAdapter);
+    }
+
+    @Test
+    @DisplayName("isOutlierTick: beyond 2.5x or below 0.2x of entry is an outlier; normal moves are not")
+    void isOutlierTick_boundaries() {
+        org.junit.jupiter.api.Assertions.assertTrue(PositionManagerService.isOutlierTick(100.0, 250.01));
+        org.junit.jupiter.api.Assertions.assertTrue(PositionManagerService.isOutlierTick(100.0, 19.99));
+        org.junit.jupiter.api.Assertions.assertFalse(PositionManagerService.isOutlierTick(100.0, 250.0));
+        org.junit.jupiter.api.Assertions.assertFalse(PositionManagerService.isOutlierTick(100.0, 20.0));
+        org.junit.jupiter.api.Assertions.assertFalse(PositionManagerService.isOutlierTick(100.0, 98.0));
+        org.junit.jupiter.api.Assertions.assertFalse(PositionManagerService.isOutlierTick(null, 98.0));
+    }
+
+    @Test
     @DisplayName("onMinuteRollover flushes trailing stop updates for both PAPER and LIVE portfolios")
     void onMinuteRollover_shouldFlushTrailingStops() {
         LocalTime time = LocalTime.of(10, 30);

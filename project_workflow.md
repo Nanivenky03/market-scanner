@@ -832,6 +832,16 @@ Direct empirical replay executed across all 22 trading sessions (2026-10-06 to 2
 
 ---
 
+## v2.7.0 Workflow Changes `[IMPLEMENTED + TESTED]`
+
+- **Live tick intake:** every tick passes `TickSanityGuard` before the conductor and before any candle; a rejected tick queues an API repair for its minute. Details and evidence: `evidence_log.md` section 8.
+- **Opening minutes:** `OpeningContextCheckService` (09:16 contexts for every active stock; 09:17/09:20 silent-stock API checks only with a healthy feed; 09:21/09:25/09:30 context rebuilds and an incomplete-context alert).
+- **Morning maintenance (07:00):** holiday refresh, then the NSE flags refresh (F&O ban, corporate actions, results meetings), then trading-day-init (a failed risk or position reset now fails the stage).
+- **EOD reconciliation:** the API fills missing or flagged candles only; the websocket candle stays.
+- **Post-market backup:** pg_dump with a configurable timeout, duration logging, partial-file cleanup and the volume-baseline data left out; baselines are rebuilt by the pre-market pipeline after a restore.
+- **Housekeeping:** chunked deletes, per-table retention with keep-forever.
+- **Daily history pull:** manual admin API, low priority, paused during trading-day hours 08:30-17:30.
+
 ## Runtime Admin & Developer Endpoints `[IMPLEMENTED + TESTED]`
 
 | Endpoint | Method | Purpose |

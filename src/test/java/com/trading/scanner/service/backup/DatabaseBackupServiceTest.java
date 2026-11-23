@@ -68,4 +68,58 @@ class DatabaseBackupServiceTest {
         assertEquals("mithron_prod_2026-11-22.dump",
                 DatabaseBackupService.backupFileName("mithron_prod", "2026-11-22"));
     }
+
+    @Test
+    @DisplayName("R05: a dump is slow when over the absolute limit or over three times the previous dump")
+    void testSlowDumpRule() {
+        assertTrue(DatabaseBackupService.isSlowDump(1300, 1200, 0));
+        assertFalse(DatabaseBackupService.isSlowDump(900, 1200, 0));
+        assertTrue(DatabaseBackupService.isSlowDump(700, 1200, 200));     // 3.5x the previous run
+        assertFalse(DatabaseBackupService.isSlowDump(500, 1200, 200));
+        assertFalse(DatabaseBackupService.isSlowDump(50, 1200, 10));      // tiny previous runs are not a baseline
+    }
+
+    @Test
+    @DisplayName("R05: only plain table names are accepted for the data exclusion list")
+    void testExcludedTablesAreSanitised() {
+        DatabaseBackupService service = new DatabaseBackupService();
+        ReflectionTestUtils.setField(service, "excludeTableData",
+                "volume_time_window_baseline, volume_daily_baseline ,bad;drop table x,,a-b");
+
+        assertEquals(java.util.List.of("volume_time_window_baseline", "volume_daily_baseline"), service.excludedTables());
+    }
+
+    @Test
+    @DisplayName("R05: the default exclusion list is the two regenerable volume baseline tables")
+    void testDefaultExcludedTables() {
+        DatabaseBackupService service = new DatabaseBackupService();
+        assertEquals(java.util.List.of("volume_time_window_baseline", "volume_daily_baseline"), service.excludedTables());
+    }
+
+    @Test
+    @DisplayName("R05: the free-space check reports the free gigabytes of the backup drive")
+    void testFreeSpaceCheck(@TempDir Path tempDir) {
+        DatabaseBackupService service = new DatabaseBackupService();
+        ReflectionTestUtils.setField(service, "minFreeGb", Long.MAX_VALUE);   // forces the alert path
+
+        long freeGb = service.checkFreeSpace(tempDir);
+
+        assertTrue(freeGb >= 0L);
+    }
+
+    @Test
+    @DisplayName("R05: a failed dump leaves no partial file behind")
+    void testFailedDumpLeavesNoPartialFile(@TempDir Path tempDir) throws IOException {
+        DatabaseBackupService service = new DatabaseBackupService();
+        ReflectionTestUtils.setField(service, "backupDirectory", tempDir.toString());
+        ReflectionTestUtils.setField(service, "pgDumpPath", "non_existent_pg_dump_cmd");
+        ReflectionTestUtils.setField(service, "datasourceUrl", "jdbc:postgresql://localhost:5432/testdb");
+        ReflectionTestUtils.setField(service, "datasourceUsername", "postgres");
+        ReflectionTestUtils.setField(service, "datasourcePassword", "postgres");
+
+        assertFalse(service.createBackup("TEST_RUN").success());
+
+        File[] dumps = tempDir.toFile().listFiles((dir, name) -> name.endsWith(".dump"));
+        assertEquals(0, dumps == null ? 0 : dumps.length);
+    }
 }

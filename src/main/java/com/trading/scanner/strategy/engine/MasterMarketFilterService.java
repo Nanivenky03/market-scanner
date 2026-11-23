@@ -139,7 +139,9 @@ public class MasterMarketFilterService {
                         if (subState != null) {
                             timeframeStates.put(tf, subState);
                         }
-                    } catch (Exception ignored) {
+                    } catch (Exception ex) {
+                        log.warn("[MARKET_FILTER] {} state evaluation failed for {}: {}; that timeframe is left out",
+                                tf, tradingDate, ex.getMessage());
                     }
                 }
             }

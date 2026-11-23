@@ -607,7 +607,9 @@ public class BackfillQueueService {
                                 if (d != null) {
                                         return d;
                                 }
-                        } catch (Exception ignored) {
+                        } catch (Exception ex) {
+                                log.warn("[BACKFILL_QUEUE] TimeProvider.today() failed: {}; using the fallback clock",
+                                                ex.getMessage());
                         }
                 }
                 return fallbackNow != null ? fallbackNow.toLocalDate() : LocalDate.now();

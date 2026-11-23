@@ -134,6 +134,7 @@ public final class AngelOneMarketDtos {
                                         return Double.parseDouble(net);
                                 }
                         } catch (Exception ignored) {
+                                // intentional: unreadable cash is treated as 0, so no order can be sized from it
                         }
                         return 0.0;
                 }
@@ -166,6 +167,7 @@ public final class AngelOneMarketDtos {
                                         return Double.parseDouble(fillPrice);
                                 }
                         } catch (Exception ignored) {
+                                // intentional: unreadable fill price reads as 0 (these getters have no callers today)
                         }
                         return 0.0;
                 }
@@ -176,6 +178,7 @@ public final class AngelOneMarketDtos {
                                         return Integer.parseInt(fillSize);
                                 }
                         } catch (Exception ignored) {
+                                // intentional: unreadable fill size reads as 0 (these getters have no callers today)
                         }
                         return 0;
                 }

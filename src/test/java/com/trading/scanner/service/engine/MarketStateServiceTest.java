@@ -152,7 +152,7 @@ class MarketStateServiceTest {
 
                 when(marketCandleRepository
                                 .findTop100BySymbolAndExchangeAndTimeframeAndCandleTimeLessThanEqualOrderByCandleTimeDesc(
-                                                "NIFTY",
+                                                "NIFTYBEES",
                                                 "NSE",
                                                 CandleTimeframe.ONE_MINUTE,
                                                 now))

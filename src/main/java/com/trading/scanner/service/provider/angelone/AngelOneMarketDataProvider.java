@@ -350,7 +350,7 @@ public class AngelOneMarketDataProvider
          * Parses Angel One one-minute rows exactly as delivered (only the existing OHLC sanity clamp applies).
          * Shared by the live/EOD fetch and the historical backfill so both read candles identically.
          */
-        private List<MarketCandle> parseOneMinuteRows(
+        List<MarketCandle> parseOneMinuteRows(
                         List<List<Object>> rows,
                         InstrumentMaster instrument,
                         String normalizedSymbol,
@@ -362,13 +362,15 @@ public class AngelOneMarketDataProvider
                         Set<LocalDateTime> seenTimes = new HashSet<>();
 
                         int rowIndex = 0;
+                        int skippedRows = 0;
 
                         for (List<Object> row : rows) {
                                 if (row == null || row.size() < 6) {
-                                        throw malformedRow(
-                                                        "historical one-minute",
-                                                        rowIndex,
-                                                        "Expected at least six fields");
+                                        log.warn("[HISTORICAL_PARSE] {} skipped row {}: expected at least six fields",
+                                                        normalizedSymbol, rowIndex);
+                                        skippedRows++;
+                                        rowIndex++;
+                                        continue;
                                 }
 
                                 try {
@@ -448,16 +450,19 @@ public class AngelOneMarketDataProvider
                                                                                         CandleQualityStatus.LIVE)
                                                                         .build());
 
-                                } catch (ProviderException ex) {
-                                        throw ex;
                                 } catch (Exception ex) {
-                                        throw malformedRow(
-                                                        "historical one-minute",
-                                                        rowIndex,
-                                                        ex.getMessage());
+                                        // One bad minute must not discard the rest of the response (R17): log it and keep going.
+                                        log.warn("[HISTORICAL_PARSE] {} skipped row {} ({}): {}", normalizedSymbol, rowIndex,
+                                                        row.get(0), ex.getMessage());
+                                        skippedRows++;
                                 }
 
                                 rowIndex++;
+                        }
+
+                        if (skippedRows > 0) {
+                                log.warn("[HISTORICAL_PARSE] {} {}..{}: {} of {} rows skipped, {} kept",
+                                                normalizedSymbol, from, to, skippedRows, rows.size(), candles.size());
                         }
 
                         if (candles.isEmpty()) {
@@ -841,6 +846,7 @@ public class AngelOneMarketDataProvider
                         return OffsetDateTime.parse(value)
                                         .toLocalDateTime();
                 } catch (Exception ignored) {
+                        // intentional: not an offset timestamp; plain formats are tried next, null if none match
                 }
 
                 String normalized = value.replace('T', ' ')
@@ -853,6 +859,7 @@ public class AngelOneMarketDataProvider
                                                 RESPONSE_SECOND_FORMAT);
                         }
                 } catch (Exception ignored) {
+                        // intentional: not a seconds-precision timestamp; the minute format is tried next
                 }
 
                 try {
@@ -862,6 +869,7 @@ public class AngelOneMarketDataProvider
                                                 RESPONSE_MINUTE_FORMAT);
                         }
                 } catch (Exception ignored) {
+                        // intentional: no accepted format matched; null tells the caller the row is unusable
                 }
 
                 return null;

@@ -301,7 +301,10 @@ public class EodReconciliationService {
                                         if (marketHours != null) {
                                                 marketHoursWorkflowId = marketHours.getWorkflowId();
                                         }
-                                } catch (Exception ignored) {
+                                } catch (Exception ex) {
+                                        log.warn("[EOD] Could not read market-hours workflow for {}: {}; "
+                                                        + "EOD workflow is created without a dependency",
+                                                        dateStr, ex.getMessage());
                                 }
                         }
 
@@ -875,6 +878,12 @@ public class EodReconciliationService {
                                                 markMatchedCandle(localCandle);
                                                 matched++;
 
+                                        } else if (!needsProviderValues(localCandle)) {
+                                                // The websocket candle is authoritative (the API's 1M volumes run
+                                                // about 3.5% high): the provider only fills missing or flagged candles.
+                                                markMatchedCandle(localCandle);
+                                                matched++;
+
                                         } else {
                                                 copyValues(
                                                                 providerCandle,
@@ -1043,6 +1052,13 @@ public class EodReconciliationService {
                 }
 
                 return result;
+        }
+
+        /** A local candle is replaced by provider data only when it was flagged incomplete or doubtful. */
+        static boolean needsProviderValues(MarketCandle local) {
+                return !Boolean.TRUE.equals(local.getIsFinalized())
+                                || local.getProcessingStatus() == CandleProcessingStatus.PROVISIONAL
+                                || local.getQualityStatus() == CandleQualityStatus.SUSPECT;
         }
 
         private boolean sameValues(

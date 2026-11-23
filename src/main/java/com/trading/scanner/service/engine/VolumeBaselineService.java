@@ -46,6 +46,14 @@ public class VolumeBaselineService {
 
         private static final int LOOKBACK_DAYS = 20;
 
+        /** A symbol needs at least this many sessions with candles before a minute-level baseline is trusted. */
+        private static final int MIN_BASELINE_SESSIONS = 10;
+
+        /** A session whose NIFTY one-minute candle count is below this (but above zero) is not a regular session. */
+        private static final long REGULAR_SESSION_MIN_NIFTY_CANDLES = 300L;
+
+        private final Map<LocalDate, Boolean> specialSessionCache = new HashMap<>();
+
         private final DailyStockContextRepository dailyStockContextRepository;
 
         private final StockPriceRepository stockPriceRepository;
@@ -107,10 +115,16 @@ public class VolumeBaselineService {
                                 .findByTradingDateOrderBySymbolAsc(
                                                 completedTradingDate);
 
+                specialSessionCache.clear();
+                long startedAt = System.currentTimeMillis();
+
                 int processedSymbols = 0;
                 int upsertedDailyBaselines = 0;
                 int upsertedTimeWindowBaselines = 0;
                 int skippedSymbols = 0;
+                int skippedNoVolume = 0;
+                int skippedShortHistory = 0;
+                int skippedFewSessions = 0;
 
                 for (DailyStockContext context : symbolContexts) {
 
@@ -127,6 +141,13 @@ public class VolumeBaselineService {
 
                         if (dailyWindow.sampleDays() < LOOKBACK_DAYS) {
                                 skippedSymbols++;
+                                if (dailyWindow.sampleDays() == 0) {
+                                        skippedNoVolume++;           // indexes and symbols without any volume
+                                } else {
+                                        skippedShortHistory++;       // real stocks with fewer than 20 sessions
+                                        log.warn("Volume baseline skipped for {}: only {} sessions with volume",
+                                                        context.getSymbol(), dailyWindow.sampleDays());
+                                }
                                 continue;
                         }
 
@@ -140,13 +161,19 @@ public class VolumeBaselineService {
 
                         upsertedDailyBaselines++;
 
-                        upsertedTimeWindowBaselines += upsertTimeWindowBaselines(
+                        int written = upsertTimeWindowBaselines(
                                         context.getSymbol(),
                                         context.getExchange(),
                                         completedTradingDate,
                                         effectiveTradingDate,
                                         dailyWindow.lookbackDates(),
                                         computedAt);
+                        if (written == 0) {
+                                skippedFewSessions++;
+                                log.warn("Minute-level volume baseline not written for {}: fewer than {} sessions with candles",
+                                                context.getSymbol(), MIN_BASELINE_SESSIONS);
+                        }
+                        upsertedTimeWindowBaselines += written;
 
                         processedSymbols++;
 
@@ -166,8 +193,13 @@ public class VolumeBaselineService {
                                 "Volume baseline pre-calculation completed");
 
                 log.info(
-                                "Volume baseline pre-calculation completed: {}",
-                                result);
+                                "Volume baseline pre-calculation completed in {} ms: {} (skipped: {} without volume, "
+                                                + "{} with short history, {} with too few candle sessions)",
+                                System.currentTimeMillis() - startedAt,
+                                result,
+                                skippedNoVolume,
+                                skippedShortHistory,
+                                skippedFewSessions);
 
                 return result;
         }
@@ -320,6 +352,7 @@ public class VolumeBaselineService {
                                                 .isAfter(completedTradingDate))
                                 .filter(price -> price.getVolume() != null
                                                 && price.getVolume() > 0)
+                                .filter(price -> !isSpecialSession(price.getDate()))
                                 .toList();
 
                 if (usable.isEmpty()) {
@@ -412,9 +445,9 @@ public class VolumeBaselineService {
                                                                 .atStartOfDay()
                                                                 .minusNanos(1));
 
-                Map<LocalDate, Long> cumulativeByDate = new HashMap<>();
-
-                Map<Integer, VolumeAggregate> aggregateBySessionMinute = new HashMap<>();
+                // Per session: volume per minute, then cumulative volume carried forward across no-trade minutes,
+                // so every session counts at every minute. Sessions without a single usable candle are not counted.
+                Map<LocalDate, long[]> volumeByDateMinute = new HashMap<>();
 
                 for (MarketCandle candle : candles) {
                         if (!isUsableCandle(candle)
@@ -437,16 +470,25 @@ public class VolumeBaselineService {
                                 continue;
                         }
 
-                        long cumulative = cumulativeByDate.merge(
-                                        candleDate,
-                                        candle.getVolume(),
-                                        Long::sum);
+                        volumeByDateMinute
+                                        .computeIfAbsent(candleDate, ignored -> new long[MARKET_SESSION_MINUTES])[sessionMinute] += candle
+                                                        .getVolume();
+                }
 
-                        aggregateBySessionMinute
-                                        .computeIfAbsent(
-                                                        sessionMinute,
-                                                        ignored -> new VolumeAggregate())
-                                        .add(cumulative);
+                if (volumeByDateMinute.size() < MIN_BASELINE_SESSIONS) {
+                        return 0;
+                }
+
+                long[][] cumulativeBySession = new long[volumeByDateMinute.size()][];
+                int sessionIndex = 0;
+                for (long[] perMinute : volumeByDateMinute.values()) {
+                        long running = 0L;
+                        long[] cumulative = new long[MARKET_SESSION_MINUTES];
+                        for (int minute = 0; minute < MARKET_SESSION_MINUTES; minute++) {
+                                running += perMinute[minute];
+                                cumulative[minute] = running;
+                        }
+                        cumulativeBySession[sessionIndex++] = cumulative;
                 }
 
                 // Batch fetch all existing baseline records for this (symbol, exchange, effectiveTradingDate) in ONE query
@@ -469,18 +511,14 @@ public class VolumeBaselineService {
 
                 for (int minute = 0; minute < MARKET_SESSION_MINUTES; minute++) {
 
-                        VolumeAggregate aggregate = aggregateBySessionMinute.get(minute);
-
-                        if (aggregate == null
-                                        || aggregate.count <= 0) {
-                                continue;
-                        }
-
                         final int baselineSessionMinute = minute;
 
-                        long averageCumulativeVolume = Math.round(
-                                        (double) aggregate.total
-                                                        / aggregate.count);
+                        long[] values = new long[cumulativeBySession.length];
+                        for (int day = 0; day < cumulativeBySession.length; day++) {
+                                values[day] = cumulativeBySession[day][minute];
+                        }
+
+                        long averageCumulativeVolume = median(values);
 
                         VolumeTimeWindowBaseline row = existingByMinute.get(baselineSessionMinute);
                         if (row == null) {
@@ -496,7 +534,7 @@ public class VolumeBaselineService {
                                         averageCumulativeVolume);
 
                         row.setSampleDays(
-                                        aggregate.count);
+                                        cumulativeBySession.length);
 
                         row.setComputedAt(computedAt);
 
@@ -528,14 +566,34 @@ public class VolumeBaselineService {
                         List<LocalDate> lookbackDates) {
         }
 
-        private static final class VolumeAggregate {
-                private long total;
-                private int count;
+        /** Median of the values (the mean of the two middle values for an even count, rounded). */
+        static long median(long[] values) {
+                long[] sorted = values.clone();
+                java.util.Arrays.sort(sorted);
+                int n = sorted.length;
+                return n % 2 == 1
+                                ? sorted[n / 2]
+                                : Math.round((sorted[n / 2 - 1] + sorted[n / 2]) / 2.0);
+        }
 
-                private void add(long value) {
-                        total += value;
-                        count++;
-                }
+        /**
+         * A date that is not a regular full session: not a trading day on the exchange calendar (for example the
+         * Sunday Muhurat session), or a day on which NIFTY has some one-minute candles but far fewer than a full day.
+         */
+        private boolean isSpecialSession(LocalDate date) {
+                return specialSessionCache.computeIfAbsent(date, d -> {
+                        if (!tradingCalendar.isTradingDay(d)) {
+                                return true;
+                        }
+                        long niftyCandles = marketCandleRepository
+                                        .countBySymbolAndExchangeAndTimeframeAndCandleTimeBetween(
+                                                        "NIFTY",
+                                                        "NSE",
+                                                        CandleTimeframe.ONE_MINUTE,
+                                                        d.atTime(MARKET_OPEN),
+                                                        d.atTime(15, 29, 59));
+                        return niftyCandles > 0L && niftyCandles < REGULAR_SESSION_MIN_NIFTY_CANDLES;
+                });
         }
 
         public record VolumeMetrics(

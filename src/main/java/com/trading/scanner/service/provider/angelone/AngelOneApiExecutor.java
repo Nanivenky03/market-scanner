@@ -37,6 +37,18 @@ public class AngelOneApiExecutor {
 
         private final ObjectMapper objectMapper;
 
+        /** How long every caller of an endpoint pauses after Angel One answers "rate limit exceeded". */
+        @Value("${provider.angelone.rate.cooldown-ms:20000}")
+        private long rateLimitCooldownMs = 20000L;
+
+        /** End of the shared cool-down per endpoint (guarded by throttleLock). */
+        private final Map<ApiEndpoint, Long> cooldownUntil = new EnumMap<>(ApiEndpoint.class);
+
+        /** Normal-priority callers currently waiting for a slot, per endpoint; low-priority callers yield to them. */
+        private final Map<ApiEndpoint, java.util.concurrent.atomic.AtomicInteger> priorityWaiting = new java.util.concurrent.ConcurrentHashMap<>();
+
+        private static final ThreadLocal<Boolean> LOW_PRIORITY = ThreadLocal.withInitial(() -> false);
+
         @Value("${provider.retry.baseBackoffMs:1000}")
         private long baseBackoffMs = 1000L;
 
@@ -194,7 +206,11 @@ public class AngelOneApiExecutor {
                         } catch (RetryableProviderException ex) {
                                 lastException = ex;
 
-                                if (attempt < attempts) {
+                                if (ex.rateLimited()) {
+                                        // One long, shared cool-down instead of quick retries that burn the quota:
+                                        // every caller of this endpoint waits it out inside throttleBeforeRequest.
+                                        startCooldown(endpoint, Math.max(rateLimitCooldownMs, ex.retryAfterMs()));
+                                } else if (attempt < attempts) {
                                         sleepQuietly(
                                                         Math.max(
                                                                         Math.max(
@@ -249,7 +265,11 @@ public class AngelOneApiExecutor {
                         } catch (RetryableProviderException ex) {
                                 lastException = ex;
 
-                                if (attempt < attempts) {
+                                if (ex.rateLimited()) {
+                                        // One long, shared cool-down instead of quick retries that burn the quota:
+                                        // every caller of this endpoint waits it out inside throttleBeforeRequest.
+                                        startCooldown(endpoint, Math.max(rateLimitCooldownMs, ex.retryAfterMs()));
+                                } else if (attempt < attempts) {
                                         sleepQuietly(
                                                         Math.max(
                                                                         Math.max(
@@ -399,14 +419,16 @@ public class AngelOneApiExecutor {
 
                         throw new RetryableProviderException(
                                         "Angel One rate limit exceeded",
-                                        retryAfterMs);
+                                        retryAfterMs,
+                                        true);
                 }
 
                 if (status >= 500) {
                         throw new RetryableProviderException(
                                         "Angel One server error: HTTP "
                                                         + status,
-                                        retryAfterMs);
+                                        retryAfterMs,
+                                        false);
                 }
 
                 if (status >= 400) {
@@ -420,11 +442,57 @@ public class AngelOneApiExecutor {
                 return body;
         }
 
+        /**
+         * Runs a bulk job's Angel One calls at low priority: while any normal-priority caller (EOD
+         * reconciliation, live repair, execution) is waiting for the same endpoint, this thread yields.
+         */
+        public <T> T runAtLowPriority(java.util.function.Supplier<T> call) {
+                boolean previous = LOW_PRIORITY.get();
+                LOW_PRIORITY.set(true);
+                try {
+                        return call.get();
+                } finally {
+                        LOW_PRIORITY.set(previous);
+                }
+        }
+
+        void startCooldown(ApiEndpoint endpoint, long millis) {
+                synchronized (throttleLock) {
+                        long until = System.currentTimeMillis() + Math.max(0L, millis);
+                        cooldownUntil.merge(endpoint, until, Math::max);
+                }
+        }
+
         private void throttleBeforeRequest(
                         ApiEndpoint endpoint) {
 
+                boolean low = LOW_PRIORITY.get();
+                java.util.concurrent.atomic.AtomicInteger waiting = priorityWaiting.computeIfAbsent(
+                                endpoint, ignored -> new java.util.concurrent.atomic.AtomicInteger());
+                if (!low) {
+                        waiting.incrementAndGet();
+                }
+                try {
+                        acquireSlot(endpoint, low, waiting);
+                } finally {
+                        if (!low) {
+                                waiting.decrementAndGet();
+                        }
+                }
+        }
+
+        private void acquireSlot(
+                        ApiEndpoint endpoint,
+                        boolean low,
+                        java.util.concurrent.atomic.AtomicInteger waiting) {
+
                 while (true) {
                         long waitMs;
+
+                        if (low && waiting.get() > 0) {
+                                sleepQuietly(250L);
+                                continue;
+                        }
 
                         synchronized (throttleLock) {
                                 long now = System.currentTimeMillis();
@@ -461,11 +529,17 @@ public class AngelOneApiExecutor {
                                                 requestsPerMinuteFor(
                                                                 endpoint));
 
+                                long cooldownWait = Math.max(
+                                                0L,
+                                                cooldownUntil.getOrDefault(endpoint, 0L) - now);
+
                                 waitMs = Math.max(
-                                                intervalWait,
+                                                cooldownWait,
                                                 Math.max(
-                                                                secondWait,
-                                                                minuteWait));
+                                                                intervalWait,
+                                                                Math.max(
+                                                                                secondWait,
+                                                                                minuteWait)));
 
                                 if (waitMs <= 0L) {
                                         times.addLast(now);
@@ -529,6 +603,7 @@ public class AngelOneApiExecutor {
                                                         value.trim())
                                                         * 1000L);
                 } catch (NumberFormatException ignored) {
+                        // intentional: the header is not seconds; the HTTP-date format is tried next
                 }
 
                 try {
@@ -662,12 +737,19 @@ public class AngelOneApiExecutor {
                         extends RuntimeException {
 
                 private final long retryAfterMs;
+                private final boolean rateLimited;
 
                 private RetryableProviderException(
                                 String message,
-                                long retryAfterMs) {
+                                long retryAfterMs,
+                                boolean rateLimited) {
                         super(message);
                         this.retryAfterMs = retryAfterMs;
+                        this.rateLimited = rateLimited;
+                }
+
+                private boolean rateLimited() {
+                        return rateLimited;
                 }
 
                 private long retryAfterMs() {

@@ -50,48 +50,45 @@ public class RuntimeHousekeepingService {
                                 ? today
                                 : tradingCalendar.previousTradingDay(today);
                 LocalDate contextCutoff = tradingCalendar.addTradingDays(anchor, -retentionSessions);
-                LocalDateTime candleCutoff = contextCutoff.atStartOfDay();
+
+                // Per-table retention: a negative setting keeps that data forever (cutoff null).
+                LocalDateTime cutoff1m = cutoffFor("candles.1m", anchor);
+                LocalDateTime cutoff5m = cutoffFor("candles.5m", anchor);
+                LocalDateTime cutoff15m = cutoffFor("candles.15m", anchor);
+                LocalDate cutoffContexts = dateCutoffFor("contexts", anchor);
+                LocalDate cutoffBaselines = dateCutoffFor("baselines", anchor);
 
                 LocalDate liveSignalCutoff = today.minusDays(
                                 runtimeSettingService
                                                 .retentionLiveSignalsDays());
 
-                long deletedOneMinute = marketCandleRepository
-                                .deleteByTimeframeAndCandleTimeBefore(
-                                                CandleTimeframe.ONE_MINUTE,
-                                                candleCutoff);
+                long deletedOneMinute = purgeCandles(CandleTimeframe.ONE_MINUTE, cutoff1m);
 
-                long deletedFiveMinute = marketCandleRepository
-                                .deleteByTimeframeAndCandleTimeBefore(
-                                                CandleTimeframe.FIVE_MINUTE,
-                                                candleCutoff);
+                long deletedFiveMinute = purgeCandles(CandleTimeframe.FIVE_MINUTE, cutoff5m);
 
-                long deletedFifteenMinute = marketCandleRepository
-                                .deleteByTimeframeAndCandleTimeBefore(
-                                                CandleTimeframe.FIFTEEN_MINUTE,
-                                                candleCutoff);
+                long deletedFifteenMinute = purgeCandles(CandleTimeframe.FIFTEEN_MINUTE, cutoff15m);
 
-                long deletedDailyContext = dailyStockContextRepository
+                long deletedDailyContext = cutoffContexts == null ? 0L : dailyStockContextRepository
                                 .deleteByTradingDateBefore(
-                                                contextCutoff);
+                                                cutoffContexts);
 
-                long deletedDailyDataStatus = dailyDataStatusRepository
+                long deletedDailyDataStatus = cutoffContexts == null ? 0L : dailyDataStatusRepository
                                 .deleteByTradingDateBefore(
-                                                contextCutoff);
+                                                cutoffContexts);
 
                 long deletedLiveSignals = 0L;
 
-                long deletedVolumeDailyBaselines = volumeDailyBaselineRepository
+                long deletedVolumeDailyBaselines = cutoffBaselines == null ? 0L : volumeDailyBaselineRepository
                                 .deleteByTradingDateBefore(
-                                                contextCutoff);
+                                                cutoffBaselines);
 
-                long deletedVolumeTimeWindowBaselines = volumeTimeWindowBaselineRepository
+                long deletedVolumeTimeWindowBaselines = cutoffBaselines == null ? 0L : volumeTimeWindowBaselineRepository
                                 .deleteByTradingDateBefore(
-                                                contextCutoff);
+                                                cutoffBaselines);
 
-                long deletedDailyCandleSummaries = dailyCandleSummaryRepository
+                long deletedDailyCandleSummaries = cutoffContexts == null ? 0L : dailyCandleSummaryRepository
                                 .deleteByTradingDateBefore(
-                                                contextCutoff);
+                                                cutoffContexts);
 
                 WebSocketFrameCaptureService.ClearResult frameClear = webSocketFrameCaptureService.clear();
 
@@ -123,6 +120,42 @@ public class RuntimeHousekeepingService {
 
         public HousekeepingResult lastResult() {
                 return lastResult;
+        }
+
+        static final int PURGE_CHUNK_ROWS = 50_000;
+
+        /** Cutoff for one kind of data, or null when its retention setting is negative (keep forever). */
+        private LocalDate dateCutoffFor(String name, LocalDate anchor) {
+                int sessions = runtimeSettingService.retentionSessionsFor(name);
+                return sessions < 0 ? null : tradingCalendar.addTradingDays(anchor, -sessions);
+        }
+
+        private LocalDateTime cutoffFor(String name, LocalDate anchor) {
+                LocalDate date = dateCutoffFor(name, anchor);
+                return date == null ? null : date.atStartOfDay();
+        }
+
+        /**
+         * Deletes the candles of one timeframe older than the cutoff in chunks, each in its own transaction, so
+         * a purge of millions of rows never holds one long transaction. Returns the number of rows deleted.
+         */
+        private long purgeCandles(CandleTimeframe timeframe, LocalDateTime cutoff) {
+                if (cutoff == null) {
+                        return 0L;
+                }
+                long total = 0L;
+                for (int round = 0; round < 100_000; round++) {
+                        int deleted = marketCandleRepository.deleteChunkByTimeframeAndCandleTimeBefore(
+                                        timeframe.name(), cutoff.toString(), PURGE_CHUNK_ROWS);
+                        total += deleted;
+                        if (deleted < PURGE_CHUNK_ROWS) {
+                                break;
+                        }
+                }
+                if (total > 0L) {
+                        log.info("Housekeeping purged {} {} candles older than {}", total, timeframe, cutoff);
+                }
+                return total;
         }
 
         public HousekeepingResult scheduledHousekeeping() {

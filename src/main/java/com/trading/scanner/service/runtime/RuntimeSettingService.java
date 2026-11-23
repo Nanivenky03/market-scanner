@@ -187,6 +187,16 @@ public class RuntimeSettingService {
                 runtimeAutomationProperties.getDefaults().getRetentionCandlesSessions());
     }
 
+    /**
+     * Retention in sessions for one kind of data (for example "candles.1m", "candles.5m", "candles.15m",
+     * "contexts", "baselines"). Setting {@code retention.<name>.sessions} overrides the common value; a negative
+     * value means keep forever.
+     */
+    @Transactional(readOnly = true)
+    public int retentionSessionsFor(String name) {
+        return getInt("retention." + name + ".sessions", retentionCandlesSessions());
+    }
+
     @Transactional(readOnly = true)
     public int retentionLiveSignalsDays() {
         return getInt(
@@ -228,8 +238,12 @@ public class RuntimeSettingService {
     @EventListener(ApplicationReadyEvent.class)
     public void applyConfiguredChargesBroker() {
         BrokerModel model = activeBrokerModel(PortfolioMode.PAPER);
+        BrokerModel liveModel = activeBrokerModel(PortfolioMode.LIVE);
         com.trading.scanner.risk.BrokerChargesCalculator.setActiveBroker(model);
-        log.info("[BROKER_MODEL] Statutory charges calculator set to {} (from trading.broker.paper)", model);
+        com.trading.scanner.risk.BrokerChargesCalculator.setModelForMode(PortfolioMode.PAPER, model);
+        com.trading.scanner.risk.BrokerChargesCalculator.setModelForMode(PortfolioMode.LIVE, liveModel);
+        log.info("[BROKER_MODEL] Statutory charges model: PAPER={} (trading.broker.paper), LIVE={} (trading.broker.live)",
+                model, liveModel);
     }
 
     @Transactional(readOnly = true)
