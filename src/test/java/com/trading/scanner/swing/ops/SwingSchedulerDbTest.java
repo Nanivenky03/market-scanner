@@ -179,14 +179,15 @@ class SwingSchedulerDbTest extends SwingDbTestBase {
     }
 
     @Test
-    void theSummaryMailGoesOutAtHalfPastEightOnceTheNightIsDoneThenTheCleanUpRuns() throws Exception {
-        when(pipeline.isDone(FRI)).thenReturn(true);
+    void theSummaryMailGoesOutAsSoonAsTheNightIsDoneThenTheCleanUpRuns() throws Exception {
+        when(pipeline.isDone(FRI)).thenReturn(false);
         when(mailer.sendDaily(FRI)).thenReturn("mailed");
         when(mailer.cleanup(FRI)).thenReturn(2);
-        scheduler.tick(at(FRI, "20:25"));
+        scheduler.tick(at(FRI, "18:25"));
         verify(mailer, never()).sendDaily(any());
-        scheduler.tick(at(FRI, "20:30"));
-        scheduler.tick(at(FRI, "20:35"));
+        when(pipeline.isDone(FRI)).thenReturn(true);
+        scheduler.tick(at(FRI, "18:35"));
+        scheduler.tick(at(FRI, "18:40"));
         verify(mailer, times(1)).sendDaily(FRI);
         verify(mailer, times(1)).cleanup(FRI);
         assertEquals("SUCCEEDED", jdbc.queryForObject("SELECT job_status FROM swing.ops_job_run WHERE step_code = 'EMAIL'", String.class));
@@ -221,11 +222,12 @@ class SwingSchedulerDbTest extends SwingDbTestBase {
 
     @Test
     void theHeartbeatGoesOutOnceADayAfterTheMailOnATradingDay() throws Exception {
-        when(pipeline.isDone(FRI)).thenReturn(true);
-        scheduler.tick(at(FRI, "20:25"));
+        when(pipeline.isDone(FRI)).thenReturn(false);
+        scheduler.tick(at(FRI, "18:25"));
         verify(heartbeat, never()).ping();
-        scheduler.tick(at(FRI, "20:30"));
-        scheduler.tick(at(FRI, "20:35"));
+        when(pipeline.isDone(FRI)).thenReturn(true);
+        scheduler.tick(at(FRI, "18:35"));          // the night is done: the mail goes and the ping follows in the same pass
+        scheduler.tick(at(FRI, "18:40"));
         verify(heartbeat, times(1)).ping();
         assertEquals("SUCCEEDED", jdbc.queryForObject("SELECT job_status FROM swing.ops_job_run WHERE job_code = 'HEARTBEAT'", String.class));
     }

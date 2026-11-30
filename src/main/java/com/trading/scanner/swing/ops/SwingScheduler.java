@@ -106,7 +106,7 @@ public class SwingScheduler {
                 var result = pipeline.runNight(day);
                 log.info("Swing nightly {} for {}: {}", result.state(), day, result.message());
             }
-            if (day != null) { backupOnce(day); mailOnce(day, now); }
+            if (day != null) { mailOnce(day, now); backupOnce(day); }       // the newsletter first: the dump takes minutes
             LocalDate session = day != null ? day : unlistedSessionCandidate(now);
             if (day == null && session != null && !pipeline.isDone(session) && pipeline.sessionDay(session)) {      // a session on a day the calendar calls a holiday
                 var result = pipeline.runNight(session);
@@ -151,15 +151,16 @@ public class SwingScheduler {
     }
 
     /**
-     * The daily "I am alive" ping to the outside monitor: from 20:30, once a day, on a trading day only after the night is mailed, on a closed day at once. A missing ping is
+     * The daily "I am alive" ping to the outside monitor: once a day, on a trading day as soon as the night is mailed, on a closed day from 20:30. A missing ping is
      * the alarm (app or laptop down, night not finished, mail not sent). A failed ping is tried again on the next passes.
      */
     private void heartbeatOnce(LocalDateTime now) {
         try {
-            if (now.toLocalTime().isBefore(MAIL_TIME)) return;
             LocalDate today = now.toLocalDate();
+            boolean trading = calendar.isTradingDay(today);
+            if (!trading && now.toLocalTime().isBefore(MAIL_TIME)) return;
             if (JobLog.status(jdbc, "HEARTBEAT", "PING", today).equals("SUCCEEDED")) return;
-            if (calendar.isTradingDay(today) && !JobLog.status(jdbc, SwingPipeline.JOB, "EMAIL", today).equals("SUCCEEDED")) return;
+            if (trading && !JobLog.status(jdbc, SwingPipeline.JOB, "EMAIL", today).equals("SUCCEEDED")) return;
             if (JobLog.claim(jdbc, "HEARTBEAT", "PING", today) < 0) return;
             boolean ok = heartbeat.ping();
             JobLog.finish(jdbc, "HEARTBEAT", "PING", today, ok ? "SUCCEEDED" : "FAILED", ok ? (heartbeat.configured() ? "pinged" : "no monitor configured") : "the monitor did not answer");
@@ -172,13 +173,11 @@ public class SwingScheduler {
     static final int MAIL_MAX_ATTEMPTS = 12;
 
     /**
-     * The daily summary mail and then the clean-up, the last two steps of the night, once the night is done and it is 20:30 (or the day has turned: a night that finished late
-     * is mailed at once). A failed mail is tried again on the next passes, up to MAIL_MAX_ATTEMPTS, and alerts on the first failure.
+     * The daily summary mail and then the clean-up, the last two steps of the night, as soon as the night is done (no fixed hour: a night that finishes at 18:30 is mailed at 18:30, one that finishes after midnight at once). A failed mail is tried again on the next passes, up to MAIL_MAX_ATTEMPTS, and alerts on the first failure.
      */
     private void mailOnce(LocalDate day, LocalDateTime now) {
         try {
             if (!pipeline.isDone(day)) return;
-            if (now.toLocalDate().equals(day) && now.toLocalTime().isBefore(MAIL_TIME)) return;
             String job = SwingPipeline.JOB;
             if (!JobLog.status(jdbc, job, "EMAIL", day).equals("SUCCEEDED")) {
                 if (jdbc.queryForObject("SELECT COALESCE(max(attempt_no), 0) FROM swing.ops_job_run WHERE job_code = ? AND step_code = 'EMAIL' AND business_date = ?", Integer.class, job, Date.valueOf(day)) >= MAIL_MAX_ATTEMPTS) return;

@@ -21,7 +21,7 @@ Owner's rules for the agent (2026-11-29). Nothing below runs until the owner giv
 10. Monitor: read `D:\projects\mithron-prod\logs`, the `/swing` Workflow tab, `swing.ops_job_run`, alerts. Fix minor problems that need no decision (and tell the owner); report anything that needs his confirmation.
 
 ## What happens after the first start
-- The first pass catches up every night since the last loaded day (files from NSE; the announcements of the whole gap are fetched once), then the evening run of the last trading day creates the signals. Trading steps of the next trading day (PRE_MARKET 08:45, EXITS 09:17, ENTRIES 10:00, PARKING 11:00, CLOSE_DAY 12:00) then use them. Each night: DOWNLOAD, LOAD, CORP_ACTIONS, BUILD, STRATEGY, REPORT; mail and heartbeat at 20:30.
+- The first pass catches up every night since the last loaded day (files from NSE; the announcements of the whole gap are fetched once), then the evening run of the last trading day creates the signals. Trading steps of the next trading day (PRE_MARKET 08:45, EXITS 09:17, ENTRIES 10:00, PARKING 11:00, CLOSE_DAY 12:00) then use them. Each night: DOWNLOAD, LOAD, CORP_ACTIONS, BUILD, STRATEGY, REPORT; mail and heartbeat as soon as the night is done.
 - Trading on a day is blocked if the previous night is not complete (the owner's manual orders from /swing are not).
 - Paper capital: Rs 1,00,000 at the start; afterwards the account value is cash + positions and moves with every trade and price, nothing to update by hand. Extra money: `POST /admin/swing/portfolios/{id}/deposit`. For real money the available capital is read from the broker before every order (built, waiting for the Kotak client).
 
