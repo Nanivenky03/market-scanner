@@ -62,3 +62,7 @@ environment.properties
 config/environment.properties
 application-local.properties
 application-secrets.properties
+# Local swing-strategy research harness (not committed for now): the loose classes in the swing test package.
+# The tests of the production swing code (the sub-folders and SwingDbTestBase) are tracked.
+src/test/java/com/trading/scanner/swing/*.java
+!src/test/java/com/trading/scanner/swing/SwingDbTestBase.java

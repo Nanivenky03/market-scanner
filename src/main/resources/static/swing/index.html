@@ -1,0 +1,304 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Mithron Swing</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600&display=swap" rel="stylesheet">
+<style>
+  :root { --bg:#F4F6F8; --card:#FFFFFF; --ink:#111827; --ink2:#374151; --mute:#6B7280; --faint:#9CA3AF; --line:#E5E7EB; --row:#F9FAFB; --th:#FAFAFA; --badge:#F3F4F6; --green:#16A34A; --red:#DC2626; --greenbg:#DCFCE7; --redbg:#FEE2E2; --greentx:#15803D; --redtx:#B91C1C; --dark:#111827; }
+  * { box-sizing:border-box; margin:0; padding:0; }
+  body { background:var(--bg); color:var(--ink); font:13px/1.6 'Inter',system-ui,sans-serif; -webkit-font-smoothing:antialiased; }
+  header { background:var(--dark); height:64px; padding:0 32px; display:flex; align-items:center; gap:14px; position:sticky; top:0; z-index:50; }
+  header svg { height:46px; display:block; }
+  header .sp { flex:1; }
+  header .sub { font-size:9px; font-weight:500; letter-spacing:.14em; text-transform:uppercase; color:#9CA3AF; border:1px solid #374151; border-radius:4px; padding:3px 10px; background:#1f2937; }
+  header #today { color:#9CA3AF; font-size:13px; font-weight:400; font-variant-numeric:tabular-nums; }
+  nav { background:#fff; border-bottom:1px solid var(--line); height:44px; padding:0 32px; display:flex; gap:28px; align-items:stretch; }
+  nav button.tab { border:0; background:none; padding:0 2px; cursor:pointer; font:500 12px 'Inter',system-ui,sans-serif; color:var(--faint); border-bottom:2px solid transparent; margin-bottom:-1px; }
+  nav button.tab:hover { color:var(--ink2); }
+  nav button.tab.on { color:var(--ink); border-bottom-color:var(--dark); }
+  nav .mode { margin-left:auto; display:flex; align-items:center; gap:8px; font-size:12px; font-weight:500; color:var(--ink2); }
+  .sw { position:relative; width:34px; height:18px; display:inline-block; }
+  .sw input { opacity:0; width:0; height:0; }
+  .sw span { position:absolute; inset:0; background:#D1D5DB; border-radius:18px; cursor:pointer; transition:.15s; }
+  .sw span:before { content:""; position:absolute; width:14px; height:14px; left:2px; top:2px; background:#fff; border-radius:50%; transition:.15s; }
+  .sw input:checked + span { background:var(--red); }
+  .sw input:checked + span:before { transform:translateX(16px); }
+  main { max-width:1440px; margin:0 auto; padding:28px 32px 80px; }
+  .card { background:var(--card); border:1px solid var(--line); border-radius:10px; padding:0; margin-bottom:14px; overflow-x:auto; }
+  .card.mut, .card.neg { padding:16px 22px; }
+  .tiles { display:grid; grid-template-columns:repeat(auto-fit,minmax(220px,1fr)); gap:14px; margin-bottom:20px; }
+  .tile { background:var(--card); border:1px solid var(--line); border-radius:10px; padding:20px 22px; }
+  .tile .l { font-size:10px; font-weight:500; letter-spacing:.09em; text-transform:uppercase; color:var(--faint); margin-bottom:8px; }
+  .tile .v { font-size:24px; font-weight:600; letter-spacing:-.025em; font-variant-numeric:tabular-nums; }
+  .tile .v small { font-size:12px; font-weight:400; letter-spacing:0; color:var(--mute); }
+  table { width:100%; border-collapse:collapse; font-size:13px; font-variant-numeric:tabular-nums; }
+  th { background:var(--th); color:var(--faint); text-align:right; padding:9px 12px; font-size:10px; font-weight:500; letter-spacing:.09em; text-transform:uppercase; white-space:nowrap; border-bottom:1px solid var(--line); }
+  td { padding:12px 12px; border-bottom:1px solid var(--row); text-align:right; white-space:nowrap; color:var(--ink2); }
+  td b { font-weight:600; color:var(--ink); }
+  tr:last-child td { border-bottom:0; }
+  tbody tr:hover td, table tr:hover td { background:var(--th); }
+  th:first-child, td:first-child { text-align:left; }
+  td.l, th.l { text-align:left; }
+  .pos { color:var(--green); } .neg { color:var(--red); } .mut { color:var(--mute); } .amb { color:var(--ink2); font-weight:500; }
+  .badge { font-size:9px; font-weight:500; letter-spacing:.1em; text-transform:uppercase; border-radius:4px; padding:2px 6px; background:var(--redbg); color:var(--redtx); margin-left:8px; }
+  .badge.held, .badge.lock { background:var(--badge); color:var(--ink2); border:1px solid var(--line); }
+  .banner { background:#fff; border:1px solid var(--line); border-left:3px solid var(--red); border-radius:10px; padding:12px 18px; color:var(--ink2); margin-bottom:14px; font-size:13px; }
+  .banner b { color:var(--ink); font-weight:600; }
+  button.act { border:1px solid var(--line); background:#fff; border-radius:6px; padding:4px 11px; cursor:pointer; font:500 11px 'Inter',system-ui,sans-serif; color:var(--ink2); }
+  button.act:hover { background:var(--th); }
+  button.sell { color:var(--redtx); } button.buy { color:var(--greentx); }
+  button.lockb.on { background:var(--dark); border-color:var(--dark); color:#fff; }
+  .card form.order, .card .quote, .card #msg, .card .small { margin-left:22px; margin-right:22px; }
+  form.order { display:grid; grid-template-columns:repeat(auto-fit,minmax(150px,1fr)); gap:12px; align-items:end; margin-top:22px !important; }
+  label { display:block; font-size:10px; font-weight:500; letter-spacing:.09em; text-transform:uppercase; color:var(--faint); margin-bottom:4px; }
+  input, select { width:100%; padding:8px 10px; border:1px solid var(--line); border-radius:6px; font:13px 'Inter',system-ui,sans-serif; background:#fff; color:var(--ink); }
+  input:focus, select:focus { outline:none; border-color:var(--dark); }
+  .btn { padding:9px 16px; border-radius:6px; border:1px solid var(--dark); cursor:pointer; font:500 13px 'Inter',system-ui,sans-serif; color:#fff; background:var(--dark); width:100%; }
+  .btn.green, .btn.red { background:var(--dark); border-color:var(--dark); }
+  .btn.grey { background:#fff; color:var(--ink2); border-color:var(--line); }
+  #msg { margin-top:12px !important; padding:9px 12px; border-radius:6px; display:none; font-size:13px; }
+  #msg.ok { display:block; background:var(--greenbg); color:var(--greentx); } #msg.bad { display:block; background:var(--redbg); color:var(--redtx); }
+  .quote { font-size:13px; margin-top:12px !important; color:var(--ink2); }
+  .small { font-size:11px; color:var(--faint); margin-top:10px; margin-bottom:20px !important; line-height:1.6; }
+  main > .tab > .small { margin-left:2px; margin-right:2px; }
+  .info { display:inline-block; width:14px; height:14px; line-height:14px; text-align:center; border-radius:50%; background:var(--badge); border:1px solid var(--line); color:var(--mute); font-size:9px; font-weight:600; cursor:help; position:relative; margin-left:5px; text-transform:none; letter-spacing:0; }
+  .info:hover:after, .info:focus:after { content:attr(data-tip); position:absolute; z-index:5; top:20px; right:-10px; width:260px; background:var(--dark); color:#fff; padding:9px 11px; border-radius:6px; font:400 11px/1.5 'Inter',system-ui,sans-serif; text-align:left; white-space:normal; letter-spacing:0; text-transform:none; }
+  #toast { position:fixed; right:32px; top:116px; background:var(--dark); color:#fff; padding:10px 16px; border-radius:8px; font-size:12px; opacity:0; transition:opacity .2s; pointer-events:none; z-index:60; max-width:320px; }
+  @media (max-width:700px) { header, nav { padding-left:16px; padding-right:16px; } nav { gap:16px; overflow-x:auto; } main { padding:20px 16px 60px; } }
+</style>
+</head>
+<body>
+<header>
+  <svg viewBox="0 0 160 70" height="46" fill="none" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="Mithron">
+    <polygon fill="#FFFFFF" fill-opacity="1" points="8,57 8,13 15,18 15,57"/>
+    <polygon fill="#FFFFFF" fill-opacity="0.55" points="8,13 15,18 33,37 28,34"/>
+    <polygon fill="#FFFFFF" fill-opacity="0.22" points="28,34 33,37 54,18 47,13"/>
+    <polygon fill="#FFFFFF" fill-opacity="1" points="47,13 54,13 54,57 47,57"/>
+    <line x1="58" y1="15" x2="58" y2="56" stroke="#FFFFFF" stroke-opacity="0.52" stroke-width="1"/>
+    <text x="64" y="57" font-family="Inter, system-ui, sans-serif" font-size="20" font-weight="400" letter-spacing="4" fill="#FFFFFF" fill-opacity="0.82">ITHRON</text>
+  </svg>
+  <span class="sp"></span>
+  <span class="sub">swing</span>
+  <span id="today"></span>
+</header>
+<nav id="tabs">
+  <button class="tab on" data-t="overview">Overview</button>
+  <button class="tab" data-t="trade">Buy / Sell</button>
+  <button class="tab" data-t="actions">Corporate actions</button>
+  <button class="tab" data-t="orders">Orders</button>
+  <button class="tab" data-t="signals">Signals</button>
+  <button class="tab" data-t="workflow">Workflow</button>
+  <div class="mode"><label class="sw" style="margin:0"><input type="checkbox" id="modeSwitch"><span></span></label><span id="modeLabel">Paper</span></div>
+</nav>
+<div id="toast"></div>
+<main>
+  <div id="banner"></div>
+  <div id="overview" class="tab"></div>
+  <div id="trade" class="tab" style="display:none">
+    <div class="card">
+      <form class="order" id="orderForm" onsubmit="return false">
+        <div><label>Portfolio</label><select id="oPortfolio"></select></div>
+        <div><label>Symbol</label><input id="oSymbol" placeholder="e.g. ICICIBANK" autocomplete="off" style="text-transform:uppercase"></div>
+        <div><label>Side</label><select id="oSide"><option>BUY</option><option>SELL</option></select></div>
+        <div><label>Quantity</label><input id="oQty" type="number" min="1" step="1"></div>
+        <div><label>Limit price (empty = market)</label><input id="oLimit" type="number" min="0" step="0.05" placeholder="market"></div>
+        <div><button class="btn grey" id="quoteBtn" type="button">Live price</button></div>
+        <div><button class="btn green" id="placeBtn" type="button">Place order</button></div>
+      </form>
+      <div class="quote" id="quote"></div>
+      <div id="msg"></div>
+      <div class="small">The order goes through the API, one order at a time, like the strategy's own: no broker commission for manual trading. It works from 09:15 to 15:30 on trading days. A buy without a limit is limited to the live price plus 1%; a sale without a limit is a market order. Paper portfolios trade against the live order book.</div>
+    </div>
+  </div>
+  <div id="actions" class="tab" style="display:none"></div>
+  <div id="orders" class="tab" style="display:none"></div>
+  <div id="signals" class="tab" style="display:none"></div>
+  <div id="workflow" class="tab" style="display:none"></div>
+</main>
+<script>
+const $ = id => document.getElementById(id);
+let state = { tab: 'overview', data: null, mode: 'PAPER' };
+const inr = v => v == null ? '' : '₹' + Math.round(v).toLocaleString('en-IN');
+const n2 = v => v == null ? '' : Number(v).toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+const pc = v => v == null ? '' : (v >= 0 ? '+' : '') + Number(v).toFixed(1) + '%';
+const cls = v => v == null ? '' : v >= 0 ? 'pos' : 'neg';
+const esc = s => String(s == null ? '' : s).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+const tip = t => '<span class="info" tabindex="0" data-tip="' + esc(t) + '">i</span>';
+const portfolios = () => (state.data ? state.data.portfolios : []).filter(p => p.mode === state.mode);
+
+function headers() { let t = null; try { t = localStorage.getItem('swingToken'); } catch (e) { /* no stored token */ } return t ? { 'X-Admin-Token': t, 'Content-Type': 'application/json' } : { 'Content-Type': 'application/json' }; }
+async function api(path, opts, retried) {
+  const res = await fetch('/admin/swing' + path, Object.assign({ headers: headers() }, opts || {}));
+  if (res.status === 401 && !retried) {                       // the server wants the admin token: ask once, remember it, try again
+    const t = prompt('The server asks for the admin token:');
+    if (t) { try { localStorage.setItem('swingToken', t); } catch (e) { /* kept for this try only */ } return api(path, Object.assign({}, opts, { headers: Object.assign({}, headers(), { 'X-Admin-Token': t }) }), true); }
+  }
+  if (res.status === 401) throw new Error('The server wants the admin token.');
+  const body = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error(body.message || body.error || ('HTTP ' + res.status));
+  return body;
+}
+function show(kind, text) { const m = $('msg'); m.className = kind; m.textContent = text; }
+
+let toastTimer = null;
+function toast(text) { const t = $('toast'); t.textContent = text; t.style.opacity = 1; clearTimeout(toastTimer); toastTimer = setTimeout(() => { t.style.opacity = 0; }, 3500); }
+function setMode() {
+  $('modeSwitch').checked = state.mode === 'LIVE';
+  $('modeLabel').textContent = state.mode === 'LIVE' ? 'Live' : 'Paper';
+  $('modeLabel').style.color = state.mode === 'LIVE' ? '#DC2626' : '';
+}
+function wire() {
+  document.querySelectorAll('#tabs button.tab').forEach(b => b.onclick = () => { state.tab = b.dataset.t; draw(); });
+  // live trading is not available yet: the switch springs back and says so (no error anywhere)
+  $('modeSwitch').onchange = e => { if (e.target.checked) { e.target.checked = false; toast('Live trading is coming soon. The screen stays on paper.'); } };
+}
+function noPortfolio() { return '<div class="card mut">No ' + (state.mode === 'LIVE' ? 'live (real-money)' : 'paper') + ' portfolio yet.</div>'; }
+function draw() {
+  document.querySelectorAll('#tabs button.tab').forEach(b => b.classList.toggle('on', b.dataset.t === state.tab));
+  document.querySelectorAll('main > .tab').forEach(t => t.style.display = t.id === state.tab ? '' : 'none');
+  if (state.tab === 'overview') drawOverview();
+  if (state.tab === 'orders') loadOrders();
+  if (state.tab === 'signals') loadSignals();
+  if (state.tab === 'workflow') loadWorkflow();
+  if (state.tab === 'actions') loadActions();
+  if (state.tab === 'trade') fillPortfolios();
+}
+
+async function load() {
+  try {
+    state.data = await api('/api/overview');
+    $('today').textContent = new Date(state.data.today + 'T00:00:00').toLocaleDateString('en-IN', { weekday: 'short', day: 'numeric', month: 'short', year: 'numeric' });
+    const reviews = state.data.reviews || [];
+    $('banner').innerHTML = reviews.length ? '<div class="banner"><b>' + reviews.length + ' corporate action(s) need your decision:</b> ' + reviews.map(r => esc(r.symbol) + ' ' + esc(r.type) + ' (ex ' + r.ex_date + ', ' + esc(r.reason) + (r.held ? ', HELD' : '') + ')').join('; ') + '</div>' : '';
+    draw();
+  } catch (e) { $('overview').innerHTML = '<div class="card neg">' + esc(e.message) + '</div>'; }
+}
+
+function drawOverview() {
+  const d = state.data; if (!d) return;
+  let h = '';
+  for (const p of portfolios()) {
+    const ret = (p.xirrPercent == null ? 'XIRR n/a yet' : 'XIRR ' + pc(p.xirrPercent)) + ' · total ' + pc(p.totalReturnPercent);
+    h += '<div class="tiles">' +
+      '<div class="tile"><div class="l">Holdings' + tip('Everything the account is worth now: stocks, the liquid fund and cash. In brackets: XIRR (yearly return counting when each rupee was put in; shown after 3 months) and the total return on the capital put in.') + '</div><div class="v">' + inr(p.value) + ' <small>(' + ret + ')</small></div></div>' +
+      '<div class="tile"><div class="l">Capital' + tip('The money you put in: the starting capital plus every addition, minus withdrawals.') + '</div><div class="v">' + inr(p.capital) + '</div></div>' +
+      '<div class="tile"><div class="l">Available cash' + tip('What can buy stocks tomorrow: the cash in the account plus the liquid fund (LIQUIDBEES), which is sold first to pay for purchases. Money from a sale that is not yet usable is left out.') + '</div><div class="v">' + inr(p.availableCash) + '</div></div></div>';
+    h += '<div class="card"><table><tr><th>#</th><th class="l">Stock</th><th>Qty</th><th>Entry</th><th>Price</th><th>P/L</th><th>Value</th><th>% of account</th><th>200-day avg (exit)</th>' +
+      '<th>Cushion' + tip('How far the price is above its 200-day average, in percent. The strategy sells a stock when it closes below that average, so a cushion of 0% means the exit is touched. Under 3% is marked NEAR EXIT.') + '</th><th>Week</th><th>Held</th><th class="l"></th></tr>';
+    let n = 0;
+    for (const x of p.positions) {
+      const eq = x.type === 'EQUITY', near = eq && x.cushionPercent != null && x.cushionPercent < 3;
+      h += '<tr><td class="mut">' + (eq ? ++n : '') + '</td><td class="l"><b>' + esc(x.symbol) + '</b>' + (near ? '<span class="badge">NEAR EXIT</span>' : '') + (x.locked ? '<span class="badge lock">LOCKED</span>' : '') + (x.protectedUntil ? '<span class="badge lock" title="You bought it: the strategy will not sell it before ' + x.protectedUntil + '. You can still sell it yourself.">NEW · until ' + x.protectedUntil.substring(8, 10) + '/' + x.protectedUntil.substring(5, 7) + '</span>' : '') + (eq ? '' : ' <span class="mut">(parked cash)</span>') + '</td><td>' + x.quantity + '</td><td>' + n2(x.averageCost) + '</td><td>' + n2(x.price) + '</td>' +
+        '<td class="' + cls(x.profitPercent) + '"><b>' + pc(x.profitPercent) + '</b></td><td>' + inr(x.value) + '</td><td>' + (x.percentOfPortfolio == null ? '' : x.percentOfPortfolio.toFixed(1) + '%') + '</td>' +
+        '<td>' + (eq ? n2(x.sma200) : '') + '</td><td class="' + (near ? 'neg' : '') + '">' + (eq ? pc(x.cushionPercent) : '') + '</td><td class="' + cls(x.weekPercent) + '">' + (eq ? pc(x.weekPercent) : '') + '</td><td>' + (eq ? x.months + ' mo' : '') + '</td>' +
+        '<td class="l"><button class="act sell" onclick="prefill(' + p.id + ',\'' + esc(x.symbol) + '\',\'SELL\',' + x.quantity + ')">Sell</button> <button class="act buy" onclick="prefill(' + p.id + ',\'' + esc(x.symbol) + '\',\'BUY\',\'\')">Buy more</button>' +
+        (eq ? ' <button class="act lockb' + (x.locked ? ' on' : '') + '" title="' + (x.locked ? 'Locked: the strategy will not sell it. Click to unlock.' : 'Lock: the strategy will not sell it; only you can.') + '" onclick="toggleLock(' + p.id + ',\'' + esc(x.symbol) + '\',' + !x.locked + ')">' + (x.locked ? 'Unlock' : 'Lock') + '</button>' : '') + '</td></tr>';
+    }
+    if (!p.positions.length) h += '<tr><td colspan="13" class="mut">Nothing held.</td></tr>';
+    h += '</table></div>';
+  }
+  $('overview').innerHTML = h || noPortfolio();
+}
+
+async function toggleLock(pf, symbol, lock) {
+  if (!confirm((lock ? 'Lock ' : 'Unlock ') + symbol + '?\n' + (lock ? 'The strategy will not sell it by itself while it is locked; only you can sell it.' : 'The strategy may sell it again by its normal rules.'))) return;
+  try { await api('/portfolios/' + pf + '/lock', { method: 'POST', body: JSON.stringify({ symbol, locked: lock }) }); load(); } catch (e) { alert(e.message); }
+}
+
+function fillPortfolios() {
+  const sel = $('oPortfolio'), cur = sel.value;
+  sel.innerHTML = portfolios().map(p => '<option value="' + p.id + '">' + esc(p.name) + ' (' + esc(p.mode) + ')</option>').join('');
+  if (cur) sel.value = cur;
+}
+function prefill(pf, symbol, side, qty) {
+  state.tab = 'trade'; draw();
+  $('oPortfolio').value = pf; $('oSymbol').value = symbol; $('oSide').value = side; $('oQty').value = qty; $('oLimit').value = '';
+  $('msg').className = ''; $('quote').textContent = ''; quote();
+}
+async function quote() {
+  const s = $('oSymbol').value.trim(); if (!s) return;
+  try {
+    const q = await api('/api/quote?symbol=' + encodeURIComponent(s));
+    $('quote').innerHTML = '<b>' + esc(q.symbol) + '</b> last ' + n2(q.ltp) + ' · bid ' + n2(q.bestBid) + ' · ask ' + n2(q.bestAsk) + ' · day ' + n2(q.low) + ' – ' + n2(q.high) + ' · previous close ' + n2(q.previousClose) + (q.upperCircuit ? ' · circuits ' + n2(q.lowerCircuit) + ' – ' + n2(q.upperCircuit) : '');
+  } catch (e) { $('quote').textContent = e.message; }
+}
+async function place() {
+  const side = $('oSide').value, sym = $('oSymbol').value.trim().toUpperCase(), qty = parseInt($('oQty').value, 10), lim = $('oLimit').value;
+  if (!sym || !(qty > 0)) { show('bad', 'Enter a symbol and a quantity.'); return; }
+  if (!confirm((state.mode === 'LIVE' ? 'REAL MONEY: ' : 'Paper: ') + side + ' ' + qty + ' ' + sym + (lim ? ' at limit ' + lim : ' at market') + ' ?')) return;
+  $('placeBtn').disabled = true; show('ok', 'Sending the order…');
+  try {
+    const r = await api('/portfolios/' + $('oPortfolio').value + '/orders', { method: 'POST', body: JSON.stringify({ symbol: sym, side, quantity: qty, limitPrice: lim ? parseFloat(lim) : null }) });
+    show(r.filled === qty ? 'ok' : r.filled > 0 ? 'ok' : 'bad', r.status + ': ' + r.filled + ' of ' + qty + ' filled' + (r.filled ? ' at an average of ' + n2(r.averagePrice) : '') + (r.note ? ' (' + r.note + ')' : '') + '. Order ' + r.orderId + '.');
+    load();
+  } catch (e) { show('bad', e.message); } finally { $('placeBtn').disabled = false; }
+}
+
+function table(rows, cols) {
+  if (!rows.length) return '<div class="card mut">Nothing to show.</div>';
+  return '<div class="card"><table><tr>' + cols.map(c => '<th' + (c.l ? ' class="l"' : '') + '>' + c.h + '</th>').join('') + '</tr>' +
+    rows.map(r => '<tr>' + cols.map(c => '<td' + (c.l ? ' class="l"' : '') + '>' + (c.f ? c.f(r) : esc(r[c.k])) + '</td>').join('') + '</tr>').join('') + '</table></div>';
+}
+
+function handling(r) {
+  const t = r.type, st = r.status;
+  if (st === 'NEEDS_REVIEW') return '<span class="neg">needs your decision: ' + esc(r.reason) + '</span>';
+  if (st === 'APPLIED') return '<span class="pos">applied automatically</span>';
+  if (st === 'PENDING') return '<span class="amb">decided on the ex-date price</span>';
+  if (st === 'IGNORED') return '<span class="mut">' + (t === 'PRICE_JUMP' ? 'market move, no announcement' : 'nothing to adjust') + '</span>';
+  return '<span class="mut">' + esc(String(st).toLowerCase()) + '</span>';
+}
+async function loadActions() {
+  try {
+    const months = await api('/api/corporate-actions');
+    $('actions').innerHTML = months.map((m, i) => '<div class="small" style="padding:6px 2px"><b>' + esc(m.month) + '</b> · ' + (i === 0 ? 'still to come, from today' : 'announced so far') + '</div>' +
+      (m.rows.length ? table(m.rows, [{ h: 'Ex-date', f: r => String(r.ex_date).substring(8, 10) + '/' + String(r.ex_date).substring(5, 7) }, { h: 'Stock', l: 1, f: r => '<b>' + esc(r.symbol) + '</b>' + (r.held ? '<span class="badge held">HELD</span>' : '') },
+        { h: 'Action', l: 1, f: r => esc(r.subject || r.type) }, { h: 'Handling', l: 1, f: handling }]) : '<div class="card mut">Nothing announced for this month yet.</div>')).join('');
+  } catch (e) { $('actions').innerHTML = '<div class="card neg">' + esc(e.message) + '</div>'; }
+}
+async function loadOrders() {
+  const ps = portfolios();
+  if (!ps.length) { $('orders').innerHTML = noPortfolio(); return; }
+  try {
+    let rows = [];
+    for (const p of ps) rows = rows.concat(await api('/api/orders?days=14&portfolioId=' + p.id));
+    $('orders').innerHTML = table(rows, [
+      { h: 'Day', k: 'day' }, { h: 'Stock', f: r => '<b>' + esc(r.symbol) + '</b>' }, { h: 'Side', f: r => '<span class="' + (r.side === 'BUY' ? 'pos' : 'neg') + '">' + r.side + '</span>' }, { h: 'Purpose', k: 'purpose', l: 1 },
+      { h: 'Qty', f: r => r.filled_quantity + ' / ' + r.quantity }, { h: 'Avg price', f: r => n2(r.average_price) }, { h: 'Limit', f: r => n2(r.limit_price) }, { h: 'Charges', f: r => n2(r.charges) },
+      { h: 'Status', f: r => '<span class="' + (r.status === 'FILLED' ? 'pos' : r.status === 'PARTIAL' ? 'amb' : r.status === 'PLANNED' ? 'mut' : 'neg') + '">' + r.status + '</span>' },
+      { h: 'Tries', k: 'attempts' }, { h: 'Note', l: 1, f: r => esc((r.reject_code ? r.reject_code + ' ' : '') + (r.note || '')) }]);
+  } catch (e) { $('orders').innerHTML = '<div class="card neg">' + esc(e.message) + '</div>'; }
+}
+async function loadSignals() {
+  const ps = portfolios();
+  if (!ps.length) { $('signals').innerHTML = noPortfolio(); return; }
+  try {
+    let h = '';
+    for (const p of ps) {
+      const rows = await api('/api/signals?portfolioId=' + p.id);
+      h += '<div class="small" style="padding:6px 2px">' + (rows.length ? 'Run of ' + rows[0].run_date : '') + '</div>' + table(rows, [
+        { h: 'Signal', f: r => '<span class="' + (r.type === 'ENTRY' ? 'pos' : 'neg') + '">' + (r.type === 'ENTRY' ? 'BUY #' + r.rank : r.type === 'PARTIAL_EXIT' ? 'SELL PART' : 'SELL') + '</span> <b>' + esc(r.symbol) + '</b>' },
+        { h: 'Why', k: 'reason', l: 1 }, { h: 'Close', f: r => n2(r.close) }, { h: '50d', f: r => n2(r.sma50) }, { h: '200d', f: r => n2(r.sma200) }, { h: '252d high', f: r => n2(r.high252) },
+        { h: '6-mo momentum', f: r => r.momentum == null ? '' : pc(r.momentum * 100) }, { h: 'Status', f: r => esc(r.status_reason === 'LOCKED_BY_OWNER' ? 'SKIPPED (locked by you: not sold)' : r.status + (r.status_reason ? ' (' + r.status_reason + ')' : '')), l: 1 }]);
+    }
+    $('signals').innerHTML = h;
+  } catch (e) { $('signals').innerHTML = '<div class="card neg">' + esc(e.message) + '</div>'; }
+}
+async function loadWorkflow() {
+  try {
+    const rows = await api('/api/workflow?days=10');
+    $('workflow').innerHTML = table(rows, [{ h: 'Day', k: 'day' }, { h: 'Job', k: 'job', l: 1 }, { h: 'Step', k: 'step', l: 1 },
+      { h: 'Status', f: r => '<span class="' + (r.status === 'SUCCEEDED' ? 'pos' : r.status === 'FAILED' ? 'neg' : r.status === 'SKIPPED' ? 'amb' : 'mut') + '">' + r.status + '</span>' },
+      { h: 'Try', k: 'attempt' }, { h: 'Started', k: 'started' }, { h: 'Finished', k: 'finished' }, { h: 'Message', l: 1, f: r => '<span class="mut" style="white-space:normal">' + esc((r.message || '').substring(0, 300)) + '</span>' }]);
+  } catch (e) { $('workflow').innerHTML = '<div class="card neg">' + esc(e.message) + '</div>'; }
+}
+
+$('quoteBtn').onclick = quote;
+$('placeBtn').onclick = place;
+setMode(); wire(); load(); setInterval(() => { if (state.tab === 'overview') load(); }, 30000);
+</script>
+</body>
+</html>
