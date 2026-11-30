@@ -122,15 +122,15 @@ class OrderExecutionServiceTest {
         assertEquals("INFY", result.symbol());
         assertEquals("LONG", result.direction());
         assertTrue(result.executedQuantity() > 0);
-        // Fill price = 1500.0 + 0.05 slippage
-        assertEquals(1500.05, result.executedPrice());
+        // Fill price = 1500.0 + 0.45 (3 bps liquid-tier slippage)
+        assertEquals(1500.45, result.executedPrice());
         assertNotNull(result.brokerOrderId());
         assertNotNull(result.restingSlOrderId());
 
         // Verify position registered in memory
         PositionSnapshot pos = positionManagerService.getPosition(PortfolioMode.PAPER, "INFY");
         assertNotNull(pos);
-        assertEquals(1500.05, pos.entryPrice());
+        assertEquals(1500.45, pos.entryPrice());
         assertEquals(1485.0, pos.currentStopLoss());
         assertEquals(result.restingSlOrderId(), pos.restingSlOrderId());
 
@@ -277,9 +277,9 @@ class OrderExecutionServiceTest {
         assertTrue(result.accepted());
 
         assertNotNull(savedPos[0]);
-        assertEquals(800.05, savedPos[0].getEntryPrice());
-        assertEquals(800.05, savedPos[0].getPeakPrice());
-        assertEquals(800.05, savedPos[0].getTroughPrice());
+        assertEquals(800.25, savedPos[0].getEntryPrice());
+        assertEquals(800.25, savedPos[0].getPeakPrice());
+        assertEquals(800.25, savedPos[0].getTroughPrice());
         assertEquals(0.0, savedPos[0].getMfeR());
         assertEquals(0.0, savedPos[0].getMaeR());
         assertNotNull(savedPos[0].getMarketContext());

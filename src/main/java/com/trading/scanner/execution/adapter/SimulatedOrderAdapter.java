@@ -21,7 +21,7 @@ import java.util.concurrent.atomic.AtomicLong;
 /**
  * In-memory simulated broker adapter for PAPER trading mode.
  * Replicates live broker order management, including:
- * - Market orders with 1-tick slippage and Kotak Neo statutory charges.
+ * - Market orders with liquidity-tier slippage (bps of price, at least one tick) and statutory charges.
  * - Resting Stop-Loss Market (SL-M) orders.
  * - Atomic Modify-to-Market transformations (preventing reverse position race conditions).
  * - Immediate persistence into the simulated_orders database table.
@@ -33,6 +33,59 @@ public class SimulatedOrderAdapter implements BrokerOrderAdapter {
 
     private final SimulatedOrderRepository simulatedOrderRepository;
     private final AtomicLong orderSequence = new AtomicLong(0);
+
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private com.trading.scanner.config.TimeProvider timeProvider;
+
+    public void setTimeProvider(com.trading.scanner.config.TimeProvider timeProvider) {
+        this.timeProvider = timeProvider;
+    }
+
+    private LocalDateTime now() {
+        return timeProvider != null ? timeProvider.nowDateTime() : LocalDateTime.now();
+    }
+
+    /** Slippage per side in basis points of price: liquid stocks (top 100 by turnover) and all others. */
+    @org.springframework.beans.factory.annotation.Value("${trading.sim.slippage.liquid-bps:3.0}")
+    private double liquidSlippageBps = 3.0;
+
+    @org.springframework.beans.factory.annotation.Value("${trading.sim.slippage.other-bps:6.0}")
+    private double otherSlippageBps = 6.0;
+
+    private volatile java.util.Set<String> liquidSymbols;
+
+    private java.util.Set<String> liquidSymbols() {
+        java.util.Set<String> loaded = liquidSymbols;
+        if (loaded == null) {
+            loaded = new java.util.HashSet<>();
+            try (java.io.InputStream in = SimulatedOrderAdapter.class.getResourceAsStream("/execution/liquid_symbols.txt")) {
+                if (in == null) {
+                    log.error("[PAPER] liquid_symbols.txt not found: every stock uses the 'other' slippage tier");
+                } else {
+                    for (String line : new String(in.readAllBytes(), java.nio.charset.StandardCharsets.UTF_8).split("\\R")) {
+                        String symbol = line.trim();
+                        if (!symbol.isEmpty() && !symbol.startsWith("#")) {
+                            loaded.add(symbol.toUpperCase(Locale.ROOT));
+                        }
+                    }
+                }
+            } catch (java.io.IOException ex) {
+                log.error("[PAPER] could not read liquid_symbols.txt ({}): every stock uses the 'other' slippage tier",
+                        ex.getMessage());
+            }
+            liquidSymbols = loaded;
+        }
+        return loaded;
+    }
+
+    /** Slippage per share: price x tier bps, rounded UP to the 0.05 tick, never below one tick. */
+    double slippagePerShare(String symbol, double price) {
+        double bps = symbol != null && liquidSymbols().contains(symbol.toUpperCase(Locale.ROOT))
+                ? liquidSlippageBps
+                : otherSlippageBps;
+        double ticks = Math.ceil(price * bps / 10_000.0 / 0.05 - 1e-9);
+        return Math.round(Math.max(1.0, ticks) * 0.05 * 100.0) / 100.0;
+    }
 
     public record RestingOrderState(
             String brokerOrderId,
@@ -76,16 +129,16 @@ public class SimulatedOrderAdapter implements BrokerOrderAdapter {
         double tickPrice = request.triggerTickPrice() != null ? request.triggerTickPrice()
                 : (request.price() != null ? request.price() : 100.0);
 
-        // 1-tick realistic slippage (0.05 on NSE)
-        double slippage = 0.05;
+        // Slippage by liquidity tier in bps of price (at least one 0.05 tick)
+        double slippage = slippagePerShare(request.symbol(), tickPrice);
         double fillPrice = isBuy
                 ? PriceTickUtil.roundTarget(tickPrice + slippage, false, 0.05)
                 : PriceTickUtil.roundStopLoss(tickPrice - slippage, false, 0.05);
 
         double turnover = fillPrice * request.quantity();
         double charges = isBuy
-                ? BrokerChargesCalculator.calculateBuyLegCharges(turnover)
-                : BrokerChargesCalculator.calculateSellLegCharges(turnover);
+                ? BrokerChargesCalculator.calculateBuyLegCharges(turnover, BrokerChargesCalculator.modelFor(PortfolioMode.PAPER))
+                : BrokerChargesCalculator.calculateSellLegCharges(turnover, BrokerChargesCalculator.modelFor(PortfolioMode.PAPER));
 
         double slippagePerShare = slippage;
         double totalSlippage = slippagePerShare * request.quantity();
@@ -115,17 +168,20 @@ public class SimulatedOrderAdapter implements BrokerOrderAdapter {
                 .riskPerShare(riskPerShare)
                 .riskBudgetAllocated(riskBudgetAllocated)
                 .orderTag(orderTag)
-                .executionLatencyMs(15) // Simulated exchange turnaround
+                .executionLatencyMs(executionDelayMs(request))
                 .orderStatus("FILLED")
                 .brokerOrderId(brokerOrderId)
                 .uniqueOrderId(brokerOrderId)
-                .placedAt(LocalDateTime.now().toString())
-                .filledAt(LocalDateTime.now().toString())
+                .placedAt(now().toString())
+                .filledAt(now().toString())
                 .build();
 
         SimulatedOrder saved = simulatedOrderRepository.save(dbOrder);
-        log.info("[PAPER] Filled MARKET {} order for symbol={} qty={} fillPrice={} charges={} orderId={}",
-                request.transactionType(), request.symbol(), request.quantity(), fillPrice, charges, brokerOrderId);
+        log.info("[PAPER] Filled MARKET {} order for symbol={} qty={} signalPrice={} fillPrice={} "
+                        + "slippage={} ({} bps) delayMs={} charges={} orderId={}",
+                request.transactionType(), request.symbol(), request.quantity(), tickPrice, fillPrice,
+                slippage, String.format("%.1f", slippage / tickPrice * 10_000.0), executionDelayMs(request),
+                charges, brokerOrderId);
 
         return OrderResponse.filled(
                 brokerOrderId,
@@ -135,6 +191,15 @@ public class SimulatedOrderAdapter implements BrokerOrderAdapter {
                 slippage,
                 charges
         );
+    }
+
+    /** Delay between the order request and its (simulated) fill, from the request timestamp; 15 ms when unknown. */
+    private int executionDelayMs(OrderRequest request) {
+        if (request.requestedAt() == null) {
+            return 15;
+        }
+        long ms = java.time.Duration.between(request.requestedAt(), now()).toMillis();
+        return (int) Math.max(1L, Math.min(ms, 60_000L));
     }
 
     private OrderResponse placeRestingStopLossOrder(OrderRequest request, String brokerOrderId) {
@@ -161,7 +226,7 @@ public class SimulatedOrderAdapter implements BrokerOrderAdapter {
                 .orderStatus("PENDING_TRIGGER")
                 .brokerOrderId(brokerOrderId)
                 .uniqueOrderId(brokerOrderId)
-                .placedAt(LocalDateTime.now().toString())
+                .placedAt(now().toString())
                 .build();
 
         SimulatedOrder saved = simulatedOrderRepository.save(dbOrder);
@@ -177,7 +242,7 @@ public class SimulatedOrderAdapter implements BrokerOrderAdapter {
                 request.strategyId(),
                 request.signalId(),
                 request.parentOrderId(),
-                LocalDateTime.now()
+                now()
         );
         restingOrders.put(brokerOrderId, restingState);
 
@@ -231,7 +296,7 @@ public class SimulatedOrderAdapter implements BrokerOrderAdapter {
             simulatedOrderRepository.findById(existing.dbOrderId()).ifPresent(order -> {
                 order.setQuantity(updatedQty);
                 order.setTriggerPrice(updatedTrigger);
-                order.setUpdatedAt(LocalDateTime.now().toString());
+                order.setUpdatedAt(now().toString());
                 simulatedOrderRepository.save(order);
             });
         }
@@ -246,11 +311,11 @@ public class SimulatedOrderAdapter implements BrokerOrderAdapter {
         restingOrders.remove(existing.brokerOrderId());
 
         double tickPrice = request.currentTickPrice() != null ? request.currentTickPrice() : existing.triggerPrice();
-        double slippage = 0.05;
+        double slippage = slippagePerShare(existing.symbol(), tickPrice);
         double fillPrice = PriceTickUtil.roundStopLoss(tickPrice - slippage, false, 0.05);
 
         double turnover = fillPrice * existing.quantity();
-        double charges = BrokerChargesCalculator.calculateSellLegCharges(turnover);
+        double charges = BrokerChargesCalculator.calculateSellLegCharges(turnover, BrokerChargesCalculator.modelFor(PortfolioMode.PAPER));
 
         if (existing.dbOrderId() != null) {
             double slippagePerShare = slippage;
@@ -267,8 +332,8 @@ public class SimulatedOrderAdapter implements BrokerOrderAdapter {
                 order.setTotalSlippage(totalSlippage);
                 order.setOrderTag(orderTag);
                 order.setOrderStatus("FILLED");
-                order.setFilledAt(LocalDateTime.now().toString());
-                order.setUpdatedAt(LocalDateTime.now().toString());
+                order.setFilledAt(now().toString());
+                order.setUpdatedAt(now().toString());
                 simulatedOrderRepository.save(order);
             });
         }
@@ -296,8 +361,8 @@ public class SimulatedOrderAdapter implements BrokerOrderAdapter {
         if (existing.dbOrderId() != null) {
             simulatedOrderRepository.findById(existing.dbOrderId()).ifPresent(order -> {
                 order.setOrderStatus("CANCELLED");
-                order.setCancelledAt(LocalDateTime.now().toString());
-                order.setUpdatedAt(LocalDateTime.now().toString());
+                order.setCancelledAt(now().toString());
+                order.setUpdatedAt(now().toString());
                 simulatedOrderRepository.save(order);
             });
         }
@@ -331,7 +396,7 @@ public class SimulatedOrderAdapter implements BrokerOrderAdapter {
                     .averageFillPrice(db.getAverageFillPrice())
                     .statutoryCharges(db.getStatutoryCharges() != null ? db.getStatutoryCharges() : 0.0)
                     .message("Order status: " + db.getOrderStatus())
-                    .responseTime(LocalDateTime.now())
+                    .responseTime(now())
                     .build();
         });
     }
@@ -387,8 +452,10 @@ public class SimulatedOrderAdapter implements BrokerOrderAdapter {
                 if (order.getPlacedAt() != null) {
                     try {
                         placedAt = LocalDateTime.parse(order.getPlacedAt());
-                    } catch (Exception ignored) {
-                        placedAt = LocalDateTime.now();
+                    } catch (Exception ex) {
+                        log.warn("[SIM] Unparseable placedAt '{}' on resting order {}: {}; using now()",
+                                order.getPlacedAt(), order.getBrokerOrderId(), ex.getMessage());
+                        placedAt = now();
                     }
                 }
                 RestingOrderState state = new RestingOrderState(
@@ -402,7 +469,7 @@ public class SimulatedOrderAdapter implements BrokerOrderAdapter {
                         order.getStrategyId(),
                         order.getSignalId(),
                         order.getParentOrderId(),
-                        placedAt != null ? placedAt : LocalDateTime.now()
+                        placedAt != null ? placedAt : now()
                 );
                 restingOrders.put(order.getBrokerOrderId(), state);
                 count++;

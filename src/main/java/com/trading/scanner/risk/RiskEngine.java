@@ -29,13 +29,28 @@ public class RiskEngine {
     public static final double DAILY_LOSS_LIMIT_PCT = 4.0;
     public static final double MAX_PORTFOLIO_OPEN_RISK_PCT = 3.2;
     public static final double RISK_PER_TRADE_FRACTION = 0.015; // 1.5% of capital (1R)
-    public static final double INTRADAY_LEVERAGE_FACTOR = 5.0; // MIS 5x leverage
+    /** Fallback MIS leverage, used only when no margin reference is wired (unit tests); see {@link MarginReferenceService}. */
+    public static final double INTRADAY_LEVERAGE_FACTOR = 5.0;
 
     public static final double FLAT_BROKERAGE_3_LEG = 60.0; // Rs. 20 * 3 legs (Entry, Target 1, Target 2/Stop)
     public static final double STATUTORY_TAX_RATE = 0.00035; // Round-trip statutory taxes (~0.035%)
     public static final double GST_RATE = 0.18; // 18% on fees
 
     private final Map<PortfolioMode, PortfolioState> portfolios = new ConcurrentHashMap<>();
+
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private MarginReferenceService marginReference;
+
+    public void setMarginReference(MarginReferenceService marginReference) {
+        this.marginReference = marginReference;
+    }
+
+    /** The stock's MIS multiple from the margin reference (1x when unknown); the 5x fallback only without a reference. */
+    public double leverageFor(String symbol) {
+        return marginReference != null
+                ? marginReference.multipleFor(symbol, "NSE")
+                : INTRADAY_LEVERAGE_FACTOR;
+    }
 
     public RiskEngine() {
         // Default initialization for PAPER and LIVE portfolios
@@ -142,11 +157,12 @@ public class RiskEngine {
 
         int qtyByRisk = (int) Math.floor(targetRiskRupees / riskPerShare);
 
-        double availableMargin = portfolio.calculateAvailableMargin(INTRADAY_LEVERAGE_FACTOR);
+        double leverage = leverageFor(proposal.symbol());
+        double availableMargin = portfolio.calculateAvailableMargin(this::leverageFor);
         if (availableMargin <= 0.0) {
             return RiskEvaluationResult.rejected("INSUFFICIENT_MARGIN_CAPITAL", proposal);
         }
-        int maxQtyByMargin = (int) Math.floor((availableMargin * INTRADAY_LEVERAGE_FACTOR) / entryPrice);
+        int maxQtyByMargin = (int) Math.floor((availableMargin * leverage) / entryPrice);
 
         int quantity = Math.min(qtyByRisk, maxQtyByMargin);
         if (quantity < 2) {
@@ -155,7 +171,7 @@ public class RiskEngine {
 
         double actualRiskRupees = quantity * riskPerShare;
         double tradeValue = quantity * entryPrice;
-        double requiredMargin = tradeValue / INTRADAY_LEVERAGE_FACTOR;
+        double requiredMargin = tradeValue / leverage;
 
         // Calculate candidate friction using dedicated statutory calculator (3 legs: Entry, Target 1, Runner)
         double estimatedFriction = BrokerChargesCalculator.calculate3LegEstimatedFriction(tradeValue);
@@ -308,6 +324,7 @@ public class RiskEngine {
         if (newDate == null) {
             return;
         }
+        RuntimeException failure = null;
         for (PortfolioState portfolio : portfolios.values()) {
             if (portfolio != null) {
                 try {
@@ -321,9 +338,18 @@ public class RiskEngine {
                                 portfolio.getMode(), newDate, portfolio.getDailyTradeCount(), portfolio.getOpenPositions().size());
                     }
                 } catch (Exception ex) {
-                    // Defensive guard: never fail JVM thread
+                    // A failed reset leaves yesterday's quotas and locks in place: surface it so the
+                    // trading-day-init stage fails instead of trading on stale risk state.
+                    log.error("[{}] Daily risk reset FAILED for {}: {}", portfolio.getMode(), newDate, ex.getMessage(), ex);
+                    if (failure == null) {
+                        failure = new IllegalStateException(
+                                "Risk engine daily reset failed for " + portfolio.getMode() + " on " + newDate, ex);
+                    }
                 }
             }
+        }
+        if (failure != null) {
+            throw failure;
         }
     }
 }

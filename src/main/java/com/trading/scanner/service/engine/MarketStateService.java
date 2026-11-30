@@ -31,6 +31,9 @@ import java.util.Optional;
 public class MarketStateService {
 
         private static final String NIFTY_SYMBOL = "NIFTY";
+
+        /** Volume-bearing proxy for the Nifty 50 used for the VWAP (see computeNiftyVwapSnapshot call). */
+        static final String NIFTY_VWAP_SYMBOL = "NIFTYBEES";
         private static final String NIFTY_EXCHANGE = "NSE";
 
         private static final LocalTime MARKET_OPEN = LocalTime.of(9, 15);
@@ -109,8 +112,10 @@ public class MarketStateService {
                                 tradingDate,
                                 currentTime);
 
+                // The Nifty 50 index has no volume, so its VWAP is taken from the NIFTYBEES ETF, which tracks it and
+                // trades with real volume. Close, VWAP and distance all come from that one instrument.
                 NiftyVwapSnapshot vwapSnapshot = computeNiftyVwapSnapshot(
-                                NIFTY_SYMBOL,
+                                NIFTY_VWAP_SYMBOL,
                                 NIFTY_EXCHANGE,
                                 tradingDate,
                                 now);

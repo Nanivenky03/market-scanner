@@ -76,6 +76,9 @@ public class LiveMarketCandleService {
 
         private final Map<String, Boolean> blockedSymbols = new ConcurrentHashMap<>();
 
+        private final TickSanityGuard tickGuard = new TickSanityGuard();
+        private final java.util.Set<String> rejectedMinutes = ConcurrentHashMap.newKeySet();
+
         private final Map<String, Optional<Double>> previousDayCloseCache = new ConcurrentHashMap<>();
         private final Executor gapDetectionExecutor;
         private final Map<String, LocalDateTime> lastGapCheckedTime = new ConcurrentHashMap<>();
@@ -206,7 +209,7 @@ public class LiveMarketCandleService {
                 if (input == null
                                 || input.symbol() == null
                                 || input.exchange() == null
-                                || input.tickTime() == null || input.lastPrice() == null || input.lastPrice() <= 0.0 || input.lastPrice() > 500000.0) {
+                                || input.tickTime() == null || input.lastPrice() == null) {
 
                         return new IngestResult(
                                         null,
@@ -220,6 +223,21 @@ public class LiveMarketCandleService {
                 String symbol = normalize(input.symbol());
 
                 String exchange = normalize(input.exchange());
+
+                // Corrupt-tick gate: runs before the conductor (stop-loss / target checks) and before any candle.
+                String guardKey = exchange + "|" + symbol;
+                LocalDate guardDate = input.tickTime().toLocalDate();
+                TickSanityGuard.Verdict verdict = tickGuard.check(
+                                guardKey,
+                                guardDate,
+                                input.lastPrice(),
+                                input.volumeTradedForDay(),
+                                () -> input.previousClose() != null && input.previousClose() > 0.0
+                                                ? input.previousClose()
+                                                : previousTradingDayClose(symbol, guardDate));
+                if (verdict != TickSanityGuard.Verdict.OK) {
+                        return rejectTick(symbol, exchange, guardKey, guardDate, input, verdict);
+                }
 
                 // Real-time tick evaluation for active in-flight positions (SL triggers & Target 1)
                 if (conductorProvider != null) {
@@ -347,6 +365,44 @@ public class LiveMarketCandleService {
                                                         ? "Gap detected; candle pipeline blocked"
                                                         : "Finalized previous 1-minute candle");
                 }
+        }
+
+        private IngestResult rejectTick(
+                        String symbol,
+                        String exchange,
+                        String guardKey,
+                        LocalDate date,
+                        TickInput input,
+                        TickSanityGuard.Verdict verdict) {
+
+                LocalDateTime minute = truncateToMinute(input.tickTime());
+
+                int rejected = tickGuard.rejectedToday(guardKey, date);
+                if (rejected <= 3 || rejected % 100 == 0) {
+                        log.warn("[TICK_GUARD] Rejected tick {} {} at {}: price={} dayVolume={} reason={} (rejected today={})",
+                                        exchange, symbol, input.tickTime(), input.lastPrice(),
+                                        input.volumeTradedForDay(), verdict, rejected);
+                }
+                if (rejected == 10) {
+                        log.error("[TICK_GUARD] ALERT {} {} has had 10 corrupt ticks today (last reason {}); "
+                                        + "its affected minutes are queued for API repair", exchange, symbol, verdict);
+                }
+                // The minute may be missing or incomplete: block the symbol and queue an API repair
+                // for that minute, once per minute.
+                if (rejectedMinutes.size() > 50_000) {
+                        rejectedMinutes.clear();
+                }
+                if (rejectedMinutes.add(guardKey + "|" + minute)) {
+                        detectGap(symbol, exchange, date, minute, minute);
+                }
+
+                return new IngestResult(
+                                symbol,
+                                exchange,
+                                minute,
+                                false,
+                                false,
+                                "Rejected corrupt tick: " + verdict);
         }
 
         @Transactional
@@ -819,13 +875,16 @@ public class LiveMarketCandleService {
 
                 LocalDateTime to = tradingDate.atTime(MARKET_CLOSE);
 
-                List<MarketCandle> candles = marketCandleRepository
+                // Raw day list: also feeds the 5M/15M builders in memory (no per-bucket queries).
+                List<MarketCandle> dayAll = marketCandleRepository
                                 .findBySymbolAndExchangeAndTimeframeAndCandleTimeBetweenOrderByCandleTimeAsc(
                                                 symbol,
                                                 exchange,
                                                 CandleTimeframe.ONE_MINUTE,
                                                 from,
-                                                to)
+                                                to);
+
+                List<MarketCandle> candles = dayAll
                                 .stream()
                                 .filter(this::isUsable)
                                 .toList();
@@ -838,6 +897,25 @@ public class LiveMarketCandleService {
                                 symbol,
                                 tradingDate);
 
+                // RSI window = the last 100 candles up to the current one, including the ones before the session
+                // (previous day tail and today's pre-open), exactly as the live path computes it, so a recompute
+                // gives the same RSI the live candle got.
+                List<MarketCandle> beforeSession = new ArrayList<>(Optional.ofNullable(
+                                marketCandleRepository
+                                                .findTop100BySymbolAndExchangeAndTimeframeAndCandleTimeLessThanEqualOrderByCandleTimeDesc(
+                                                                symbol,
+                                                                exchange,
+                                                                CandleTimeframe.ONE_MINUTE,
+                                                                from.minusNanos(1)))
+                                .orElseGet(List::of)
+                                .stream()
+                                .filter(this::isUsable)
+                                .sorted((left, right) -> left.getCandleTime().compareTo(right.getCandleTime()))
+                                .toList());
+                int tailSize = beforeSession.size();
+                List<MarketCandle> withTail = new ArrayList<>(beforeSession);
+                withTail.addAll(candles);
+
                 for (int i = 0; i < candles.size(); i++) {
                         MarketCandle candle = candles.get(i);
                         applyCandleStructure(candle);
@@ -845,8 +923,8 @@ public class LiveMarketCandleService {
                         List<MarketCandle> sublist = candles.subList(0, i + 1);
                         candle.setVwap(intradayIndicatorService.calculateSessionVwap(sublist));
 
-                        int rsiStart = Math.max(0, i + 1 - 100);
-                        List<MarketCandle> rsiHistory = candles.subList(rsiStart, i + 1);
+                        int rsiEnd = tailSize + i + 1;
+                        List<MarketCandle> rsiHistory = withTail.subList(Math.max(0, rsiEnd - 100), rsiEnd);
                         candle.setRsi14(intradayIndicatorService.calculateRsi14Wilder(rsiHistory));
 
                         candle.setAtr14(intradayIndicatorService.calculateAtr14Wilder(sublist, previousDayClose));
@@ -860,13 +938,23 @@ public class LiveMarketCandleService {
                 LocalDateTime lastCandleTime = candles.get(candles.size() - 1)
                                 .getCandleTime();
 
+                List<LiveMinuteResolution> dayResolutions = liveMinuteResolutionRepository
+                                .findBySymbolAndExchangeAndMinuteTimeBetweenOrderByMinuteTimeAsc(
+                                                symbol,
+                                                exchange,
+                                                from,
+                                                to);
+
                 rebuildDerivedBuckets(
                                 symbol,
                                 exchange,
                                 firstCandleTime,
                                 lastCandleTime,
                                 CandleTimeframe.FIVE_MINUTE,
-                                5);
+                                5,
+                                dayAll,
+                                dayResolutions,
+                                existingDerivedByTime(symbol, exchange, CandleTimeframe.FIVE_MINUTE, from, to));
 
                 rebuildDerivedBuckets(
                                 symbol,
@@ -874,9 +962,13 @@ public class LiveMarketCandleService {
                                 firstCandleTime,
                                 lastCandleTime,
                                 CandleTimeframe.FIFTEEN_MINUTE,
-                                15);
+                                15,
+                                dayAll,
+                                dayResolutions,
+                                existingDerivedByTime(symbol, exchange, CandleTimeframe.FIFTEEN_MINUTE, from, to));
 
-                if (stockContextCache != null && !candles.isEmpty()) {
+                // Only today's recompute may touch the live cache; a historical date would clear it.
+                if (stockContextCache != null && tradingDate.equals(timeProvider.today())) {
                         for (MarketCandle c : candles) {
                                 stockContextCache.onCandleFinalized(c);
                         }
@@ -889,7 +981,10 @@ public class LiveMarketCandleService {
                         LocalDateTime firstCandleTime,
                         LocalDateTime lastCandleTime,
                         CandleTimeframe timeframe,
-                        int bucketMinutes) {
+                        int bucketMinutes,
+                        List<MarketCandle> dayAll,
+                        List<LiveMinuteResolution> dayResolutions,
+                        Map<LocalDateTime, MarketCandle> existingDerived) {
 
                 LocalDateTime bucket = bucketStart(
                                 firstCandleTime,
@@ -902,19 +997,14 @@ public class LiveMarketCandleService {
                 while (!bucket.isAfter(lastBucket)) {
                         final LocalDateTime currentBucket = bucket;
 
-                        MarketCandle representative = marketCandleRepository
-                                        .findBySymbolAndExchangeAndTimeframeAndCandleTimeBetweenOrderByCandleTimeAsc(
-                                                        symbol,
-                                                        exchange,
-                                                        CandleTimeframe.ONE_MINUTE,
-                                                        currentBucket,
-                                                        currentBucket
-                                                                        .plusMinutes(
-                                                                                        bucketMinutes - 1L)
-                                                                        .withSecond(59)
-                                                                        .withNano(
-                                                                                        999_999_999))
-                                        .stream()
+                        LocalDateTime bucketLast = currentBucket
+                                        .plusMinutes(bucketMinutes - 1L)
+                                        .withSecond(59)
+                                        .withNano(999_999_999);
+
+                        MarketCandle representative = dayAll.stream()
+                                        .filter(c -> !c.getCandleTime().isBefore(currentBucket)
+                                                        && !c.getCandleTime().isAfter(bucketLast))
                                         .filter(this::isUsable)
                                         .findFirst()
                                         .orElse(null);
@@ -924,7 +1014,10 @@ public class LiveMarketCandleService {
                                                 representative,
                                                 timeframe,
                                                 bucketMinutes,
-                                                false);
+                                                false,
+                                                dayAll,
+                                                dayResolutions,
+                                                existingDerived);
                         }
 
                         bucket = bucket.plusMinutes(
@@ -937,11 +1030,26 @@ public class LiveMarketCandleService {
                         CandleTimeframe timeframe,
                         int bucketMinutes,
                         boolean emitSignal) {
+                rebuildDerived(oneMinute, timeframe, bucketMinutes, emitSignal, null, null, null);
+        }
+
+        /** dayAll / dayResolutions / existingDerived are the in-memory day data of a recompute, or null to query. */
+        private void rebuildDerived(
+                        MarketCandle oneMinute,
+                        CandleTimeframe timeframe,
+                        int bucketMinutes,
+                        boolean emitSignal,
+                        List<MarketCandle> dayAll,
+                        List<LiveMinuteResolution> dayResolutions,
+                        Map<LocalDateTime, MarketCandle> existingDerived) {
 
                 MarketCandle derived = upsertDerivedCandle(
                                 oneMinute,
                                 timeframe,
-                                bucketMinutes);
+                                bucketMinutes,
+                                dayAll,
+                                dayResolutions,
+                                existingDerived);
 
                 if (derived == null
                                 || !Boolean.TRUE.equals(
@@ -951,6 +1059,12 @@ public class LiveMarketCandleService {
                 }
 
                 MarketCandle calculated = applyCommonIndicators(derived);
+
+                // A recompute/repair of already-closed candles must never feed the live cache or fire live
+                // strategy events; only the live finalize path (emitSignal=true) does.
+                if (!emitSignal) {
+                        return;
+                }
 
                 if (stockContextCache != null && calculated != null) {
                         stockContextCache.onCandleFinalized(calculated);
@@ -968,10 +1082,33 @@ public class LiveMarketCandleService {
                 }
         }
 
+        private Map<LocalDateTime, MarketCandle> existingDerivedByTime(
+                        String symbol,
+                        String exchange,
+                        CandleTimeframe timeframe,
+                        LocalDateTime from,
+                        LocalDateTime to) {
+
+                Map<LocalDateTime, MarketCandle> byTime = new LinkedHashMap<>();
+                for (MarketCandle derived : marketCandleRepository
+                                .findBySymbolAndExchangeAndTimeframeAndCandleTimeBetweenOrderByCandleTimeAsc(
+                                                symbol,
+                                                exchange,
+                                                timeframe,
+                                                from,
+                                                to)) {
+                        byTime.put(derived.getCandleTime(), derived);
+                }
+                return byTime;
+        }
+
         private MarketCandle upsertDerivedCandle(
                         MarketCandle oneMinute,
                         CandleTimeframe timeframe,
-                        int bucketMinutes) {
+                        int bucketMinutes,
+                        List<MarketCandle> dayAll,
+                        List<LiveMinuteResolution> dayResolutions,
+                        Map<LocalDateTime, MarketCandle> existingDerived) {
 
                 LocalDateTime bucket = bucketStart(
                                 oneMinute.getCandleTime(),
@@ -980,23 +1117,34 @@ public class LiveMarketCandleService {
                 LocalDateTime bucketEnd = bucket.plusMinutes(
                                 bucketMinutes - 1L);
 
-                List<MarketCandle> allCandles = marketCandleRepository
-                                .findBySymbolAndExchangeAndTimeframeAndCandleTimeBetweenOrderByCandleTimeAsc(
-                                                oneMinute.getSymbol(),
-                                                oneMinute.getExchange(),
-                                                CandleTimeframe.ONE_MINUTE,
-                                                bucket,
-                                                bucketEnd
-                                                                .withSecond(59)
-                                                                .withNano(
-                                                                                999_999_999));
+                LocalDateTime bucketLast = bucketEnd
+                                .withSecond(59)
+                                .withNano(999_999_999);
 
-                List<LiveMinuteResolution> resolutions = liveMinuteResolutionRepository
-                                .findBySymbolAndExchangeAndMinuteTimeBetweenOrderByMinuteTimeAsc(
-                                                oneMinute.getSymbol(),
-                                                oneMinute.getExchange(),
-                                                bucket,
-                                                bucketEnd);
+                List<MarketCandle> allCandles = dayAll != null
+                                ? dayAll.stream()
+                                                .filter(c -> !c.getCandleTime().isBefore(bucket)
+                                                                && !c.getCandleTime().isAfter(bucketLast))
+                                                .toList()
+                                : marketCandleRepository
+                                                .findBySymbolAndExchangeAndTimeframeAndCandleTimeBetweenOrderByCandleTimeAsc(
+                                                                oneMinute.getSymbol(),
+                                                                oneMinute.getExchange(),
+                                                                CandleTimeframe.ONE_MINUTE,
+                                                                bucket,
+                                                                bucketLast);
+
+                List<LiveMinuteResolution> resolutions = dayResolutions != null
+                                ? dayResolutions.stream()
+                                                .filter(r -> !r.getMinuteTime().isBefore(bucket)
+                                                                && !r.getMinuteTime().isAfter(bucketEnd))
+                                                .toList()
+                                : liveMinuteResolutionRepository
+                                                .findBySymbolAndExchangeAndMinuteTimeBetweenOrderByMinuteTimeAsc(
+                                                                oneMinute.getSymbol(),
+                                                                oneMinute.getExchange(),
+                                                                bucket,
+                                                                bucketEnd);
 
                 Map<LocalDateTime, MarketCandle> candlesByTime = new LinkedHashMap<>();
 
@@ -1075,12 +1223,14 @@ public class LiveMarketCandleService {
                                 .mapToLong(Long::longValue)
                                 .sum();
 
-                Optional<MarketCandle> existing = marketCandleRepository
-                                .findBySymbolAndExchangeAndTimeframeAndCandleTime(
-                                                oneMinute.getSymbol(),
-                                                oneMinute.getExchange(),
-                                                timeframe,
-                                                bucket);
+                Optional<MarketCandle> existing = existingDerived != null
+                                ? Optional.ofNullable(existingDerived.get(bucket))
+                                : marketCandleRepository
+                                                .findBySymbolAndExchangeAndTimeframeAndCandleTime(
+                                                                oneMinute.getSymbol(),
+                                                                oneMinute.getExchange(),
+                                                                timeframe,
+                                                                bucket);
 
                 MarketCandle result = existing.orElseGet(() -> MarketCandle.builder()
                                 .symbol(
@@ -1530,7 +1680,18 @@ public class LiveMarketCandleService {
                         LocalDateTime tickTime,
                         Double lastPrice,
                         Long lastTradedQuantity,
-                        Long volumeTradedForDay) {
+                        Long volumeTradedForDay,
+                        Double previousClose) {
+
+                public TickInput(
+                                String symbol,
+                                String exchange,
+                                LocalDateTime tickTime,
+                                Double lastPrice,
+                                Long lastTradedQuantity,
+                                Long volumeTradedForDay) {
+                        this(symbol, exchange, tickTime, lastPrice, lastTradedQuantity, volumeTradedForDay, null);
+                }
 
                 public TickInput(
                                 String symbol,
@@ -1538,7 +1699,7 @@ public class LiveMarketCandleService {
                                 LocalDateTime tickTime,
                                 Double lastPrice,
                                 Long lastTradedQuantity) {
-                        this(symbol, exchange, tickTime, lastPrice, lastTradedQuantity, null);
+                        this(symbol, exchange, tickTime, lastPrice, lastTradedQuantity, null, null);
                 }
         }
 

@@ -57,6 +57,9 @@ public class MarketScheduler implements SchedulingConfigurer {
     @org.springframework.beans.factory.annotation.Autowired(required = false)
     private org.springframework.beans.factory.ObjectProvider<com.trading.scanner.execution.OrderExecutionService> orderExecutionServiceProvider;
 
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private org.springframework.beans.factory.ObjectProvider<com.trading.scanner.service.engine.OpeningContextCheckService> openingContextCheckProvider;
+
     @Override
     public void configureTasks(ScheduledTaskRegistrar taskRegistrar) {
         // 1. Dynamic Database-Driven Trigger for Morning Maintenance (Default: 07:00
@@ -253,6 +256,16 @@ public class MarketScheduler implements SchedulingConfigurer {
     @Scheduled(cron = "${runtime.schedule.minute-rollover-cron:10 * 9-15 * * MON-FRI}", zone = "${runtime.schedule.zone}")
     public void scheduledMinuteRollover() {
         liveMarketCandleService.rolloverCompletedMinutes();
+        if (openingContextCheckProvider != null) {
+            try {
+                com.trading.scanner.service.engine.OpeningContextCheckService check = openingContextCheckProvider.getIfAvailable();
+                if (check != null) {
+                    check.onMinute(timeProvider.nowDateTime());
+                }
+            } catch (Exception ex) {
+                log.error("Opening context check failed: {}", ex.getMessage(), ex);
+            }
+        }
         if (conductorProvider != null) {
             try {
                 com.trading.scanner.execution.LiveStrategyExecutionConductor conductor = conductorProvider.getIfAvailable();

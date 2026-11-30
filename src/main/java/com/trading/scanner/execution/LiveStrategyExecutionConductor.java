@@ -201,6 +201,13 @@ public class LiveStrategyExecutionConductor {
                 PositionSnapshot current = positionManagerService.getPosition(PortfolioMode.PAPER, symbol);
                 if (current == null) return;
 
+                // 0. Outlier guard FIRST: a corrupt tick must never fire a resting stop or Target 1
+                if (PositionManagerService.isOutlierTick(current.entryPrice(), ltp)) {
+                    log.warn("[CONDUCTOR] [PAPER] Ignored outlier tick for symbol={}: ltp={} vs entry={}",
+                            symbol, ltp, current.entryPrice());
+                    return;
+                }
+
                 // 1. Check resting SL-M order trigger breach
                 List<OrderResponse> triggered = simulatedOrderAdapter.checkRestingTriggers(symbol, ltp);
                 if (!triggered.isEmpty()) {
@@ -227,6 +234,12 @@ public class LiveStrategyExecutionConductor {
             lockManager.executeWithLock(symbol, () -> {
                 PositionSnapshot current = positionManagerService.getPosition(PortfolioMode.LIVE, symbol);
                 if (current == null) return;
+
+                if (PositionManagerService.isOutlierTick(current.entryPrice(), ltp)) {
+                    log.warn("[CONDUCTOR] [LIVE] Ignored outlier tick for symbol={}: ltp={} vs entry={}",
+                            symbol, ltp, current.entryPrice());
+                    return;
+                }
 
                 if (!current.target1Booked() && current.target1Price() != null && ltp >= current.target1Price()) {
                     log.info("[CONDUCTOR] [LIVE] Target 1 reached for symbol={} at tick={}", symbol, ltp);

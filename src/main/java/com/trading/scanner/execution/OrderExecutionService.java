@@ -333,7 +333,7 @@ public class OrderExecutionService {
 
             double entryTurnover = filledQty * fillPrice;
             com.trading.scanner.risk.BrokerChargesCalculator.ItemizedCharges buyCharges =
-                    com.trading.scanner.risk.BrokerChargesCalculator.calculateItemizedCharges(entryTurnover, true);
+                    com.trading.scanner.risk.BrokerChargesCalculator.calculateItemizedCharges(entryTurnover, true, BrokerChargesCalculator.modelFor(mode));
             updateDailyCapitalOnTradeExecuted(mode, buyCharges.getBrokerageAndExchangeCharges(), buyCharges.getStatutoryTaxes());
 
             log.info("[{}] OrderExecutionService opened symbol={} side={} qty={} fillPrice={} SL={} T1={} restingSlId={}",
@@ -401,12 +401,12 @@ public class OrderExecutionService {
 
             double partialPnl = (fillPrice - pos.entryPrice()) * exitQty;
             double partialTurnover = exitQty * fillPrice;
-            double partialFriction = BrokerChargesCalculator.calculateSellLegCharges(partialTurnover);
+            double partialFriction = BrokerChargesCalculator.calculateSellLegCharges(partialTurnover, BrokerChargesCalculator.modelFor(mode));
 
             riskEngine.recordPartialExit(mode, partialPnl);
             riskEngine.recordFrictionIncurred(mode, partialFriction);
             com.trading.scanner.risk.BrokerChargesCalculator.ItemizedCharges partCharges =
-                    com.trading.scanner.risk.BrokerChargesCalculator.calculateItemizedCharges(partialTurnover, false);
+                    com.trading.scanner.risk.BrokerChargesCalculator.calculateItemizedCharges(partialTurnover, false, BrokerChargesCalculator.modelFor(mode));
             updateDailyCapitalOnPartialExit(mode, partialPnl, partCharges.getBrokerageAndExchangeCharges(), partCharges.getStatutoryTaxes());
 
             // Step 3: Update in-memory PositionSnapshot
@@ -557,7 +557,7 @@ public class OrderExecutionService {
         double pnl = (fillPrice - pos.entryPrice()) * pos.currentQuantity();
         double turnover = pos.currentQuantity() * fillPrice;
         com.trading.scanner.risk.BrokerChargesCalculator.ItemizedCharges itemized =
-                com.trading.scanner.risk.BrokerChargesCalculator.calculateItemizedCharges(turnover, false);
+                com.trading.scanner.risk.BrokerChargesCalculator.calculateItemizedCharges(turnover, false, BrokerChargesCalculator.modelFor(mode));
         double friction = itemized.totalCharges();
 
         riskEngine.recordPositionClosed(mode, symbol, pnl);
@@ -589,7 +589,10 @@ public class OrderExecutionService {
                         LocalDateTime entryLdt = LocalDateTime.parse(dbPos.getEntryTime());
                         LocalDateTime exitLdt = LocalDateTime.parse(exitTime);
                         durationSeconds = (int) java.time.Duration.between(entryLdt, exitLdt).getSeconds();
-                    } catch (Exception ignored) {}
+                    } catch (Exception ex) {
+                        log.warn("[EXEC] Could not compute holding duration (entryTime={}): {}",
+                                dbPos.getEntryTime(), ex.getMessage());
+                    }
                 }
 
                 dbPos.setCurrentQuantity(0);

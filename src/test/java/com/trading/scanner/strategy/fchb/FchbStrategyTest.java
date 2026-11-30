@@ -469,6 +469,34 @@ class FchbStrategyTest {
     }
 
     @Test
+    @DisplayName("GIVEN a malformed upperCircuit value WHEN evaluate THEN the circuit gate fails closed (RED), not silently skipped")
+    void testMalformedUpperCircuitFailsClosed() {
+        DailyStockContext daily = createDefaultDailyContext();
+        MarketCandle current5m = createCandle(LocalDateTime.of(2026, 10, 9, 9, 35), 101.0, 101.35, 100.9, 101.3, 100.9, 62.0);
+        MarketCandle current15m = createCandle(LocalDateTime.of(2026, 10, 9, 9, 30), 100.5, 101.4, 100.4, 101.2, 100.8, 60.0);
+        StockContext context = createValidContext(daily, current5m, current15m, 2.8);
+
+        StrategyEvaluation evaluation = strategy.evaluate(context, defaultMarketState, Map.of("upperCircuit", "not-a-number"));
+
+        assertThat(evaluation.isQualified()).isFalse();
+        assertThat(evaluation.failedConditions()).contains("CIRCUIT_PARAM_INVALID");
+    }
+
+    @Test
+    @DisplayName("GIVEN upperCircuit gives >= 2.0% headroom WHEN evaluate THEN the circuit gate passes")
+    void testUpperCircuitRoomOk() {
+        DailyStockContext daily = createDefaultDailyContext();
+        MarketCandle current5m = createCandle(LocalDateTime.of(2026, 10, 9, 9, 35), 101.0, 101.35, 100.9, 101.3, 100.9, 62.0);
+        MarketCandle current15m = createCandle(LocalDateTime.of(2026, 10, 9, 9, 30), 100.5, 101.4, 100.4, 101.2, 100.8, 60.0);
+        StockContext context = createValidContext(daily, current5m, current15m, 2.8);
+
+        StrategyEvaluation evaluation = strategy.evaluate(context, defaultMarketState, Map.of("upperCircuit", "110.0"));
+
+        assertThat(evaluation.passedConditions()).contains("CIRCUIT_ROOM_OK");
+        assertThat(evaluation.failedConditions()).doesNotContain("CIRCUIT_PARAM_INVALID");
+    }
+
+    @Test
     @DisplayName("GIVEN price > Rs. 5000 WHEN evaluate THEN returns disqualified PRICE_EXCEEDS_5000")
     void testPriceCeilingMax5000() {
         DailyStockContext daily = createDefaultDailyContext();

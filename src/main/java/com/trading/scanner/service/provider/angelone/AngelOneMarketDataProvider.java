@@ -38,6 +38,8 @@ public class AngelOneMarketDataProvider
 
         private static final String INTERVAL_ONE_MINUTE = "ONE_MINUTE";
 
+        private static final com.fasterxml.jackson.databind.ObjectMapper RAW_JSON = new com.fasterxml.jackson.databind.ObjectMapper();
+
         private static final DateTimeFormatter REQUEST_DATE_TIME_FORMAT = DateTimeFormatter.ofPattern(
                         "yyyy-MM-dd HH:mm");
 
@@ -276,18 +278,99 @@ public class AngelOneMarketDataProvider
                                                                 + to);
                         }
 
+                        return parseOneMinuteRows(
+                                        response.data(), instrument, normalizedSymbol, from, to);
+
+                } catch (ProviderException ex) {
+                        throw ex;
+                } catch (Exception ex) {
+                        throw new ProviderException(
+                                        "Failed to fetch Angel One 1-minute candles for symbol="
+                                                        + normalizedSymbol,
+                                        ex);
+                }
+        }
+
+        /** One-minute candles for a single session plus the raw response payload, kept for debugging. */
+        public record HistoricalOneMinuteFetch(List<MarketCandle> candles, String rawResponseJson) {
+        }
+
+        /**
+         * Historical backfill fetch for one or more consecutive trading sessions. Unlike the live/EOD fetch, an empty
+         * response is returned as an empty result (holiday, suspended or unlisted instrument) instead of
+         * throwing, and the raw response is returned so it can be archived verbatim.
+         */
+        public HistoricalOneMinuteFetch fetchHistoricalOneMinuteForBackfill(
+                        String symbol,
+                        LocalDate from,
+                        LocalDate to) {
+
+                requireProviderEnabled();
+                validateDateRange(symbol, from, to);
+
+                String normalizedSymbol = normalizeSymbol(symbol);
+                InstrumentMaster instrument = getRequiredInstrument(normalizedSymbol);
+
+                try {
+                        AngelOneAuthDtos.AngelOneSessionTokens sessionTokens = angelOneSessionService
+                                        .createSessionTokens();
+
+                        AngelOneMarketDtos.AngelOneCandleResponse response = callHistoricalCandleApi(
+                                        sessionTokens.jwtToken(),
+                                        instrument.getExchange(),
+                                        instrument.getBrokerToken(),
+                                        INTERVAL_ONE_MINUTE,
+                                        from,
+                                        to);
+
+                        validateSuccessfulResponse(response, "historical one-minute");
+
+                        String raw = RAW_JSON.writeValueAsString(
+                                        response.data() == null ? List.of() : response.data());
+
+                        if (response.data() == null || response.data().isEmpty()) {
+                                return new HistoricalOneMinuteFetch(List.of(), raw);
+                        }
+
+                        return new HistoricalOneMinuteFetch(
+                                        parseOneMinuteRows(response.data(), instrument, normalizedSymbol, from, to),
+                                        raw);
+
+                } catch (ProviderException ex) {
+                        throw ex;
+                } catch (Exception ex) {
+                        throw new ProviderException(
+                                        "Failed to fetch Angel One historical 1-minute candles for symbol="
+                                                        + normalizedSymbol + ", from=" + from + ", to=" + to,
+                                        ex);
+                }
+        }
+
+        /**
+         * Parses Angel One one-minute rows exactly as delivered (only the existing OHLC sanity clamp applies).
+         * Shared by the live/EOD fetch and the historical backfill so both read candles identically.
+         */
+        List<MarketCandle> parseOneMinuteRows(
+                        List<List<Object>> rows,
+                        InstrumentMaster instrument,
+                        String normalizedSymbol,
+                        LocalDate from,
+                        LocalDate to) {
+
                         List<MarketCandle> candles = new ArrayList<>();
 
                         Set<LocalDateTime> seenTimes = new HashSet<>();
 
                         int rowIndex = 0;
+                        int skippedRows = 0;
 
-                        for (List<Object> row : response.data()) {
+                        for (List<Object> row : rows) {
                                 if (row == null || row.size() < 6) {
-                                        throw malformedRow(
-                                                        "historical one-minute",
-                                                        rowIndex,
-                                                        "Expected at least six fields");
+                                        log.warn("[HISTORICAL_PARSE] {} skipped row {}: expected at least six fields",
+                                                        normalizedSymbol, rowIndex);
+                                        skippedRows++;
+                                        rowIndex++;
+                                        continue;
                                 }
 
                                 try {
@@ -367,16 +450,19 @@ public class AngelOneMarketDataProvider
                                                                                         CandleQualityStatus.LIVE)
                                                                         .build());
 
-                                } catch (ProviderException ex) {
-                                        throw ex;
                                 } catch (Exception ex) {
-                                        throw malformedRow(
-                                                        "historical one-minute",
-                                                        rowIndex,
-                                                        ex.getMessage());
+                                        // One bad minute must not discard the rest of the response (R17): log it and keep going.
+                                        log.warn("[HISTORICAL_PARSE] {} skipped row {} ({}): {}", normalizedSymbol, rowIndex,
+                                                        row.get(0), ex.getMessage());
+                                        skippedRows++;
                                 }
 
                                 rowIndex++;
+                        }
+
+                        if (skippedRows > 0) {
+                                log.warn("[HISTORICAL_PARSE] {} {}..{}: {} of {} rows skipped, {} kept",
+                                                normalizedSymbol, from, to, skippedRows, rows.size(), candles.size());
                         }
 
                         if (candles.isEmpty()) {
@@ -391,15 +477,6 @@ public class AngelOneMarketDataProvider
                                         .sorted(Comparator.comparing(
                                                         MarketCandle::getCandleTime))
                                         .toList();
-
-                } catch (ProviderException ex) {
-                        throw ex;
-                } catch (Exception ex) {
-                        throw new ProviderException(
-                                        "Failed to fetch Angel One 1-minute candles for symbol="
-                                                        + normalizedSymbol,
-                                        ex);
-                }
         }
 
         private void requireProviderEnabled() {
@@ -769,6 +846,7 @@ public class AngelOneMarketDataProvider
                         return OffsetDateTime.parse(value)
                                         .toLocalDateTime();
                 } catch (Exception ignored) {
+                        // intentional: not an offset timestamp; plain formats are tried next, null if none match
                 }
 
                 String normalized = value.replace('T', ' ')
@@ -781,6 +859,7 @@ public class AngelOneMarketDataProvider
                                                 RESPONSE_SECOND_FORMAT);
                         }
                 } catch (Exception ignored) {
+                        // intentional: not a seconds-precision timestamp; the minute format is tried next
                 }
 
                 try {
@@ -790,6 +869,7 @@ public class AngelOneMarketDataProvider
                                                 RESPONSE_MINUTE_FORMAT);
                         }
                 } catch (Exception ignored) {
+                        // intentional: no accepted format matched; null tells the caller the row is unusable
                 }
 
                 return null;

@@ -104,7 +104,25 @@ public final class AngelOneMarketDtos {
                         Double avgPrice,
                         Long tradeVolume,
                         Double totalTradedValue,
-                        Double totalTradedVolume) {
+                        Double totalTradedVolume,
+                        AngelOneDepth depth,
+                        Double upperCircuit,
+                        Double lowerCircuit) {
+
+                /** The shape before the order book was read: callers that do not need depth. */
+                public AngelOneMarketQuoteItem(String exchange, String tradingSymbol, String symbolToken, Double open, Double high, Double low, Double close,
+                                Double ltp, Double avgPrice, Long tradeVolume, Double totalTradedValue, Double totalTradedVolume) {
+                        this(exchange, tradingSymbol, symbolToken, open, high, low, close, ltp, avgPrice, tradeVolume, totalTradedValue, totalTradedVolume, null, null, null);
+                }
+        }
+
+        /** The five best bids (buy) and asks (sell) of the FULL quote. */
+        @JsonIgnoreProperties(ignoreUnknown = true)
+        public record AngelOneDepth(List<AngelOneDepthLevel> buy, List<AngelOneDepthLevel> sell) {
+        }
+
+        @JsonIgnoreProperties(ignoreUnknown = true)
+        public record AngelOneDepthLevel(Double price, Long quantity, Long orders) {
         }
 
         @JsonIgnoreProperties(ignoreUnknown = true)
@@ -134,6 +152,7 @@ public final class AngelOneMarketDtos {
                                         return Double.parseDouble(net);
                                 }
                         } catch (Exception ignored) {
+                                // intentional: unreadable cash is treated as 0, so no order can be sized from it
                         }
                         return 0.0;
                 }
@@ -166,6 +185,7 @@ public final class AngelOneMarketDtos {
                                         return Double.parseDouble(fillPrice);
                                 }
                         } catch (Exception ignored) {
+                                // intentional: unreadable fill price reads as 0 (these getters have no callers today)
                         }
                         return 0.0;
                 }
@@ -176,6 +196,7 @@ public final class AngelOneMarketDtos {
                                         return Integer.parseInt(fillSize);
                                 }
                         } catch (Exception ignored) {
+                                // intentional: unreadable fill size reads as 0 (these getters have no callers today)
                         }
                         return 0;
                 }

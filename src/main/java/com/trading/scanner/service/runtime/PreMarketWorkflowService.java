@@ -55,12 +55,26 @@ public class PreMarketWorkflowService {
     @org.springframework.beans.factory.annotation.Autowired(required = false)
     private com.trading.scanner.repository.StockPriceRepository stockPriceRepository;
 
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private RuntimeAlertService runtimeAlertService;
+
+    public void setRuntimeAlertService(RuntimeAlertService runtimeAlertService) {
+        this.runtimeAlertService = runtimeAlertService;
+    }
+
     public void setMarketIndexRegistry(com.trading.scanner.service.instrument.MarketIndexRegistry registry) {
         this.marketIndexRegistry = registry;
     }
 
     public void setStockPriceRepository(com.trading.scanner.repository.StockPriceRepository repository) {
         this.stockPriceRepository = repository;
+    }
+
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private NseFlagService nseFlagService;
+
+    void setNseFlagService(NseFlagService nseFlagService) {
+        this.nseFlagService = nseFlagService;
     }
 
     private final org.springframework.beans.factory.ObjectProvider<com.trading.scanner.risk.RiskEngine> riskEngineProvider;
@@ -170,6 +184,16 @@ public class PreMarketWorkflowService {
                 log.warn("Official NSE holiday refresh failed during morning maintenance: {}", ex.getMessage());
             }
 
+            // Daily NSE flags (F&O ban, corporate actions, results meetings): independent of the holiday refresh
+            // and of each other; a failure is logged inside and never blocks the day.
+            if (nseFlagService != null && tradingCalendar.isTradingDay(today)) {
+                try {
+                    nseFlagService.refresh(today);
+                } catch (Exception ex) {
+                    log.error("NSE flag refresh failed during morning maintenance: {}", ex.getMessage(), ex);
+                }
+            }
+
             if (!tradingCalendar.isTradingDay(today)) {
                 log.info(
                         "Today ({}) is not a trading day (Weekend / NSE Holiday). Skipping daily pre-market workflows.",
@@ -184,21 +208,24 @@ public class PreMarketWorkflowService {
 
                 // Fail-safe daily reset for Risk Engine and Position Manager
                 try {
-                    com.trading.scanner.risk.RiskEngine re = riskEngineProvider.getIfAvailable();
+                    com.trading.scanner.risk.RiskEngine re = riskEngineProvider != null ? riskEngineProvider.getIfAvailable() : null;
                     if (re != null) {
                         re.resetForNewDay(today);
                     }
                 } catch (Exception ex) {
-                    log.warn("RiskEngine resetForNewDay warning: {}", ex.getMessage());
+                    log.error("RiskEngine resetForNewDay FAILED: {}", ex.getMessage(), ex);
+                    throw new IllegalStateException("trading-day-init failed: risk reset failed", ex);
                 }
 
                 try {
-                    com.trading.scanner.position.PositionManagerService pms = positionManagerServiceProvider.getIfAvailable();
+                    com.trading.scanner.position.PositionManagerService pms = positionManagerServiceProvider != null
+                            ? positionManagerServiceProvider.getIfAvailable() : null;
                     if (pms != null) {
                         pms.resetForNewDay(today);
                     }
                 } catch (Exception ex) {
-                    log.warn("PositionManagerService resetForNewDay warning: {}", ex.getMessage());
+                    log.error("PositionManagerService resetForNewDay FAILED: {}", ex.getMessage(), ex);
+                    throw new IllegalStateException("trading-day-init failed: position manager reset failed", ex);
                 }
 
                 return "Trading day initialized successfully for date: " + today;
@@ -366,6 +393,18 @@ public class PreMarketWorkflowService {
                 LocalDate prevDay = tradingCalendar.previousTradingDay(today);
                 VolumeBaselineService.PreCalculationResult baselineResult = volumeBaselineService
                         .preCalculateForCompletedTradingDay(prevDay);
+                if (baselineResult.processedSymbols() == 0) {
+                    // Do not fail the stage: a FAILED stage blocks premarket-live-start and therefore the
+                    // websocket feed and data capture. Trading is blocked per symbol (missing volX rejects).
+                    String warning = "NO VOLUME BASELINES for " + today + ": baseline pre-calculation for " + prevDay
+                            + " processed 0 symbols (" + baselineResult.message()
+                            + "). volX will be missing, so FCHB will reject every candidate today.";
+                    log.error("[BASELINE_EMPTY] {}", warning);
+                    if (runtimeAlertService != null) {
+                        runtimeAlertService.reportEmptyVolumeBaselines(today, prevDay, warning);
+                    }
+                    return "WARNING: " + warning;
+                }
                 return "Morning baselines pre-calculated for " + prevDay + ". processedSymbols="
                         + baselineResult.processedSymbols();
             });

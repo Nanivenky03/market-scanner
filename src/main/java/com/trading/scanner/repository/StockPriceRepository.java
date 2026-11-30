@@ -15,6 +15,10 @@ public interface StockPriceRepository extends JpaRepository<StockPrice, Integer>
 
         List<StockPrice> findBySymbolOrderByDateAsc(String symbol);
 
+        /** Every symbol that has a daily bar (stocks, indices, ETFs): the symbol list of the history backfill. */
+        @Query("select distinct s.symbol from StockPrice s order by s.symbol")
+        List<String> findDistinctSymbols();
+
         List<StockPrice> findBySymbolAndDateLessThanEqualOrderByDateAsc(String symbol, LocalDate date);
 
         long countBySymbolAndDateLessThanEqual(String symbol, LocalDate date);

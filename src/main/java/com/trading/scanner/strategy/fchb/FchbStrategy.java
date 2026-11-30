@@ -247,7 +247,11 @@ public class FchbStrategy implements Strategy {
                         passed.add("CIRCUIT_ROOM_OK");
                     }
                 }
-            } catch (Exception ignored) {
+            } catch (NumberFormatException ex) {
+                // A malformed circuit value must not silently disable the gate: fail closed.
+                log.warn("[FCHB] Invalid upperCircuit parameter '{}': {}", parameters.get("upperCircuit"), ex.getMessage());
+                lights.add(TrafficLight.RED);
+                failed.add("CIRCUIT_PARAM_INVALID");
             }
         }
 

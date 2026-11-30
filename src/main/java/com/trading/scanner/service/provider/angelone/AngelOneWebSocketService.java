@@ -22,6 +22,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionStage;
+import java.util.concurrent.ExecutionException;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.ScheduledFuture;
@@ -60,6 +61,7 @@ public class AngelOneWebSocketService {
     private volatile long messagesSent;
     private volatile long subscriptionsSent;
     private volatile long parsedTicksReceived;
+    private final java.util.concurrent.atomic.AtomicInteger corruptTickDiagnostics = new java.util.concurrent.atomic.AtomicInteger();
     private volatile long parserFailures;
 
     private final Object heartbeatLock = new Object();
@@ -94,15 +96,19 @@ public class AngelOneWebSocketService {
 
             AngelOneAuthDtos.AngelOneSessionTokens sessionTokens = angelOneSessionService.createSessionTokens();
 
-            future = httpClient.newWebSocketBuilder()
-                    .connectTimeout(Duration.ofSeconds(20))
-                    .header("Authorization", "Bearer " + sessionTokens.jwtToken())
-                    .header("x-api-key", properties.apiKey())
-                    .header("x-client-code", properties.clientId())
-                    .header("x-feed-token", sessionTokens.feedToken())
-                    .buildAsync(URI.create(properties.websocketUrl()), new SocketListener());
-
-            webSocket = future.get(20, TimeUnit.SECONDS);
+            future = openSocket(sessionTokens);
+            try {
+                webSocket = future.get(20, TimeUnit.SECONDS);
+            } catch (ExecutionException ex) {
+                if (!isUnauthorized(ex)) {
+                    throw ex;
+                }
+                // A cached session that Angel One no longer accepts never recovers by retrying with the same tokens.
+                log.warn("[WS] Angel One rejected the websocket handshake with 401; logging in again and retrying once");
+                sessionTokens = angelOneSessionService.refreshSessionTokens();
+                future = openSocket(sessionTokens);
+                webSocket = future.get(20, TimeUnit.SECONDS);
+            }
 
             return status();
         } catch (InterruptedException ex) {
@@ -113,6 +119,29 @@ public class AngelOneWebSocketService {
             handleConnectFailure(future, ex);
             throw new ProviderException("Failed to connect Angel One websocket", ex);
         }
+    }
+
+    private CompletableFuture<WebSocket> openSocket(AngelOneAuthDtos.AngelOneSessionTokens sessionTokens) {
+        return httpClient.newWebSocketBuilder()
+                .connectTimeout(Duration.ofSeconds(20))
+                .header("Authorization", "Bearer " + sessionTokens.jwtToken())
+                .header("x-api-key", properties.apiKey())
+                .header("x-client-code", properties.clientId())
+                .header("x-feed-token", sessionTokens.feedToken())
+                .buildAsync(URI.create(properties.websocketUrl()), new SocketListener());
+    }
+
+    static boolean isUnauthorized(Throwable error) {
+        for (Throwable t = error; t != null; t = t.getCause()) {
+            String message = t.getMessage();
+            if (message != null && message.contains("status code 401")) {
+                return true;
+            }
+            if (t.getCause() == t) {
+                break;
+            }
+        }
+        return false;
     }
 
     private void handleConnectFailure(CompletableFuture<WebSocket> future, Exception ex) {
@@ -126,7 +155,7 @@ public class AngelOneWebSocketService {
             try {
                 webSocket.abort();
             } catch (Exception e) {
-                // ignore
+                log.warn("[WS] abort() of the failed websocket also failed: {}", e.getMessage());
             }
             webSocket = null;
         }
@@ -303,14 +332,26 @@ public class AngelOneWebSocketService {
         }
 
         try {
-            liveMarketCandleService.ingestTick(
+            LiveMarketCandleService.IngestResult result = liveMarketCandleService.ingestTick(
                     new LiveMarketCandleService.TickInput(
                             tick.symbol(),
                             tick.exchange(),
                             tick.tickTime(),
                             tick.lastPrice(),
                             tick.lastTradedQuantity(),
-                            tick.volumeTradedForDay()));
+                            tick.volumeTradedForDay(),
+                            tick.closePrice()));
+
+            // Root-cause evidence for corrupt ticks: which feed fields carried them (first 200 per run).
+            if (result != null && !result.accepted() && result.message() != null
+                    && result.message().startsWith("Rejected corrupt tick")
+                    && corruptTickDiagnostics.incrementAndGet() <= 200) {
+                log.warn("[TICK_GUARD] raw fields of rejected tick: symbol={} token={} mode={} exchangeType={} "
+                        + "seq={} lastPriceRaw={} exchangeTimestamp={} dayVolume={}",
+                        tick.symbol(), tick.brokerToken(), tick.subscriptionMode(), tick.exchangeType(),
+                        tick.sequenceNumber(), tick.lastPriceRaw(), tick.exchangeTimestamp(),
+                        tick.volumeTradedForDay());
+            }
 
             parsedTicksReceived++;
         } catch (Exception ex) {

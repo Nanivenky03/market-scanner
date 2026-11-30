@@ -9,17 +9,21 @@ import com.trading.scanner.model.ContextStatus;
 import com.trading.scanner.model.DailyStockContext;
 import com.trading.scanner.model.DayType;
 import com.trading.scanner.model.Exchange;
+import com.trading.scanner.model.LiveMinuteResolution;
 import com.trading.scanner.model.MarketCandle;
+import com.trading.scanner.model.MinuteResolutionStatus;
 import com.trading.scanner.model.StockPrice;
 import com.trading.scanner.model.StockUniverse;
 import com.trading.scanner.model.VolumeTimeWindowBaseline;
 import com.trading.scanner.repository.DailyStockContextRepository;
+import com.trading.scanner.repository.LiveMinuteResolutionRepository;
 import com.trading.scanner.repository.MarketCandleRepository;
 import com.trading.scanner.repository.StockPriceRepository;
 import com.trading.scanner.repository.StockUniverseRepository;
 import com.trading.scanner.repository.VolumeTimeWindowBaselineRepository;
 import com.trading.scanner.strategy.cache.StockContextCache;
 import lombok.RequiredArgsConstructor;
+import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -28,10 +32,13 @@ import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.time.LocalTime;
 import java.util.Comparator;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Objects;
 import java.util.Optional;
+import java.util.Set;
 
+@Slf4j
 @Service
 @RequiredArgsConstructor
 public class DailyStockContextService {
@@ -67,6 +74,9 @@ public class DailyStockContextService {
 
         private static final double PREVIOUS_DAY_MAX_RANGE_PCT = 4.0;
 
+        /** Largest accepted difference between the 09:08 pre-open price and the first candle open (API data: 99th percentile under 1%). */
+        static final double PRE_OPEN_TOLERANCE_PCT = 3.0;
+
         private final DailyStockContextRepository dailyStockContextRepository;
         private final MarketCandleRepository marketCandleRepository;
         private final StockPriceRepository stockPriceRepository;
@@ -81,6 +91,86 @@ public class DailyStockContextService {
 
         public void setStockContextCache(StockContextCache stockContextCache) {
                 this.stockContextCache = stockContextCache;
+        }
+
+        /** Lets a thin stock's first candle and opening range be built from its traded minutes. */
+        @Autowired(required = false)
+        private LiveMinuteResolutionRepository liveMinuteResolutionRepository;
+
+        public void setLiveMinuteResolutionRepository(LiveMinuteResolutionRepository repository) {
+                this.liveMinuteResolutionRepository = repository;
+        }
+
+        private DailyStockContext newContext(String symbol, String exchange, LocalDate tradingDate) {
+                return DailyStockContext.builder()
+                                .symbol(symbol)
+                                .exchange(exchange)
+                                .tradingDate(tradingDate)
+                                .firstCandleReady(false)
+                                .openingRangeReady(false)
+                                .corporateActionFlag(false)
+                                .foBanFlag(false)
+                                .resultsLast3dFlag(false)
+                                .skipToday(false)
+                                .contextStatus(
+                                                ContextStatus.PARTIAL)
+                                .createdAt(
+                                                timeProvider.nowDateTime())
+                                .build();
+        }
+
+        /**
+         * Creates the day's context for a stock that has none yet (previous-day facts and gap), so that every
+         * active stock has a row even when it has not traded. Returns true when a context was created.
+         */
+        @Transactional
+        public boolean ensureContext(String symbol, String exchange, LocalDate tradingDate) {
+                if (symbol == null || exchange == null || tradingDate == null
+                                || dailyStockContextRepository
+                                                .findBySymbolAndExchangeAndTradingDate(symbol, exchange, tradingDate)
+                                                .isPresent()) {
+                        return false;
+                }
+
+                DailyStockContext context = newContext(symbol, exchange, tradingDate);
+                ensurePreviousDayFactsAndGap(context, null);
+                refreshSkipToday(context);
+                refreshContextStatus(context);
+                context.setUpdatedAt(timeProvider.nowDateTime());
+                dailyStockContextRepository.save(context);
+
+                if (stockContextCache != null && tradingDate.equals(timeProvider.today())) {
+                        stockContextCache.updateDailyContext(context);
+                }
+                return true;
+        }
+
+        /**
+         * Rebuilds the day's context from the candles now stored (after a repair filled or confirmed minutes).
+         * Returns false when the stock has no usable candle in the opening window.
+         */
+        @Transactional
+        public boolean rebuildFromStoredCandles(String symbol, String exchange, LocalDate tradingDate) {
+                List<MarketCandle> window = Optional.ofNullable(
+                                marketCandleRepository
+                                                .findBySymbolAndExchangeAndTimeframeAndCandleTimeBetweenOrderByCandleTimeAsc(
+                                                                symbol,
+                                                                exchange,
+                                                                CandleTimeframe.ONE_MINUTE,
+                                                                tradingDate.atTime(MARKET_OPEN),
+                                                                tradingDate.atTime(OPENING_RANGE_END)))
+                                .orElseGet(List::of)
+                                .stream()
+                                .filter(this::isUsableOneMinuteCandle)
+                                .sorted(Comparator.comparing(MarketCandle::getCandleTime))
+                                .toList();
+
+                if (window.isEmpty()) {
+                        return false;
+                }
+
+                processFinalizedOneMinuteCandle(window.get(window.size() - 1));
+                return true;
         }
 
         @Transactional
@@ -145,21 +235,10 @@ public class DailyStockContextService {
                                                 candle.getSymbol(),
                                                 candle.getExchange(),
                                                 tradingDate)
-                                .orElseGet(() -> DailyStockContext.builder()
-                                                .symbol(candle.getSymbol())
-                                                .exchange(candle.getExchange())
-                                                .tradingDate(tradingDate)
-                                                .firstCandleReady(false)
-                                                .openingRangeReady(false)
-                                                .corporateActionFlag(false)
-                                                .foBanFlag(false)
-                                                .resultsLast3dFlag(false)
-                                                .skipToday(false)
-                                                .contextStatus(
-                                                                ContextStatus.PARTIAL)
-                                                .createdAt(
-                                                                timeProvider.nowDateTime())
-                                                .build());
+                                .orElseGet(() -> newContext(
+                                                candle.getSymbol(),
+                                                candle.getExchange(),
+                                                tradingDate));
 
                 MarketCandle firstTodayCandle = sessionCandles.isEmpty()
                                 ? candle
@@ -186,7 +265,8 @@ public class DailyStockContextService {
 
                 dailyStockContextRepository.save(context);
 
-                if (stockContextCache != null) {
+                // Contexts built for past sessions (historical backfill) must not replace today's live context.
+                if (stockContextCache != null && tradingDate.equals(timeProvider.today())) {
                         stockContextCache.updateDailyContext(context);
                 }
         }
@@ -218,7 +298,9 @@ public class DailyStockContextService {
                                                                 Exchange.valueOf(context.getExchange()))
                                                 .map(StockUniverse::getActiveFrom)
                                                 .orElse(null);
-                        } catch (Exception ignored) {
+                        } catch (Exception ex) {
+                                log.warn("[CONTEXT] active_from lookup failed for {} {}: {}; history is not trimmed",
+                                                context.getSymbol(), context.getExchange(), ex.getMessage());
                         }
                 }
 
@@ -246,12 +328,35 @@ public class DailyStockContextService {
                         return;
                 }
 
-                StockPrice previousDay = history.stream()
-                                .filter(price -> previousTradingDate.equals(
-                                                price.getDate()))
-                                .findFirst()
-                                .orElseGet(() -> history.get(
-                                                history.size() - 1));
+                // Exactly the previous trading day's bar (exchange calendar). An older bar would put a stale
+                // close under today's gap and range, so without it the previous-day facts stay empty and the
+                // stock is skipped for the day.
+                StockPrice previousDay = previousTradingDate == null
+                                ? null
+                                : history.stream()
+                                                .filter(price -> previousTradingDate.equals(
+                                                                price.getDate()))
+                                                .findFirst()
+                                                .orElse(null);
+
+                if (previousDay == null) {
+                        log.error("[CONTEXT] {} {} has no daily bar for the previous trading day {} (latest bar {}); "
+                                        + "previous-day facts withheld, stock skipped today",
+                                        context.getSymbol(), context.getExchange(), previousTradingDate,
+                                        history.get(history.size() - 1).getDate());
+                        context.setPrevDayOpen(null);
+                        context.setPrevDayHigh(null);
+                        context.setPrevDayLow(null);
+                        context.setPrevDayClose(null);
+                        context.setPrevDayRangePct(null);
+                        context.setConsecutiveRedDays(null);
+                        context.setConsecutiveGreenDays(null);
+                        context.setHighestClose15d(null);
+                        context.setDistFromResistancePct(null);
+                        context.setGapPct(null);
+                        refreshSkipToday(context);
+                        return;
+                }
 
                 context.setPrevDayOpen(
                                 previousDay.getOpenPrice());
@@ -335,12 +440,31 @@ public class DailyStockContextService {
                                                         ? lastPreMarket.getClosePrice()
                                                         : lastPreMarket.getOpenPrice();
                                 }
-                        } catch (Exception ignored) {
+                        } catch (Exception ex) {
+                                log.error("[CONTEXT] pre-open (09:08-09:14) lookup failed for {} {}: {}; "
+                                                + "gap falls back to the first candle open",
+                                                context.getSymbol(), context.getExchange(), ex.getMessage());
                         }
                 }
 
+                boolean preOpenPrice = officialDayOpen != null;
+
                 if (officialDayOpen == null && firstTodayCandle != null) {
                         officialDayOpen = firstTodayCandle.getOpenPrice();
+                }
+
+                // Fail closed when the pre-open price and the first live candle's open disagree: the official
+                // open is the 09:08 price, so a large difference means one of the two is wrong, and a wrong
+                // gap must not reach the strategy. A missing gap keeps the context incomplete (no trade).
+                if (preOpenPrice && firstTodayCandle != null
+                                && !openAgreesWithPreOpen(officialDayOpen, firstTodayCandle.getOpenPrice())) {
+                        log.error("[CONTEXT] {} {} pre-open price {} disagrees with first candle open {} by more than {}%; "
+                                        + "gap withheld, context stays incomplete (no trade)",
+                                        context.getSymbol(), context.getExchange(), officialDayOpen,
+                                        firstTodayCandle.getOpenPrice(), PRE_OPEN_TOLERANCE_PCT);
+                        context.setGapPct(null);
+                        refreshSkipToday(context);
+                        return;
                 }
 
                 if (officialDayOpen != null
@@ -359,11 +483,20 @@ public class DailyStockContextService {
                 refreshSkipToday(context);
         }
 
+        /** True when the pre-open (official open) price and the first candle's open are within the tolerance. */
+        static boolean openAgreesWithPreOpen(Double preOpen, Double firstCandleOpen) {
+                if (preOpen == null || firstCandleOpen == null || preOpen <= 0.0 || firstCandleOpen <= 0.0) {
+                        return true;   // nothing to compare; the existing completeness checks apply
+                }
+                return Math.abs(preOpen / firstCandleOpen - 1.0) * 100.0 <= PRE_OPEN_TOLERANCE_PCT;
+        }
+
         private void applyFirstCandle(
                         DailyStockContext context,
                         List<MarketCandle> candles) {
 
-                if (!hasExactMinuteRange(
+                if (!hasCompleteOrNoTrade(
+                                context,
                                 candles,
                                 context.getTradingDate()
                                                 .atTime(MARKET_OPEN),
@@ -427,7 +560,8 @@ public class DailyStockContextService {
                         DailyStockContext context,
                         List<MarketCandle> candles) {
 
-                if (!hasExactMinuteRange(
+                if (!hasCompleteOrNoTrade(
+                                context,
                                 candles,
                                 context.getTradingDate()
                                                 .atTime(MARKET_OPEN),
@@ -575,8 +709,28 @@ public class DailyStockContextService {
                 }
         }
 
+        /** Today's NSE flags (F&O ban, price-changing corporate action, results meeting). Past dates are left alone. */
+        @Autowired(required = false)
+        private com.trading.scanner.service.runtime.NseFlagService nseFlagService;
+
+        public void setNseFlagService(com.trading.scanner.service.runtime.NseFlagService nseFlagService) {
+                this.nseFlagService = nseFlagService;
+        }
+
+        private void applyNseFlags(DailyStockContext context) {
+                LocalDate date = context.getTradingDate();
+                if (nseFlagService == null || date == null || !date.equals(timeProvider.today())) {
+                        return;
+                }
+                context.setFoBanFlag(nseFlagService.isInFoBan(context.getSymbol(), date));
+                context.setCorporateActionFlag(nseFlagService.hasCorporateAction(context.getSymbol(), date));
+                context.setResultsLast3dFlag(nseFlagService.hadResultsRecently(context.getSymbol(), date));
+        }
+
         private void refreshSkipToday(
                         DailyStockContext context) {
+
+                applyNseFlags(context);
 
                 boolean missingPreviousDay = context.getPrevDayClose() == null
                                 || context.getPrevDayHigh() == null
@@ -685,6 +839,52 @@ public class DailyStockContextService {
                 }
 
                 return count;
+        }
+
+        /**
+         * Every minute of the window has a candle, or the missing ones are confirmed no-trade minutes (a thin
+         * stock legitimately has fewer candles). At least one traded minute is required.
+         */
+        private boolean hasCompleteOrNoTrade(
+                        DailyStockContext context,
+                        List<MarketCandle> candles,
+                        LocalDateTime from,
+                        LocalDateTime to,
+                        int expectedCount) {
+
+                if (hasExactMinuteRange(candles, from, to, expectedCount)) {
+                        return true;
+                }
+                if (candles == null || candles.isEmpty() || liveMinuteResolutionRepository == null) {
+                        return false;
+                }
+
+                Set<LocalDateTime> traded = new HashSet<>();
+                for (MarketCandle candle : candles) {
+                        if (candle.getCandleTime().isBefore(from) || candle.getCandleTime().isAfter(to)) {
+                                return false;
+                        }
+                        traded.add(candle.getCandleTime());
+                }
+
+                Set<LocalDateTime> confirmedNoTrade = new HashSet<>();
+                List<LiveMinuteResolution> resolutions = liveMinuteResolutionRepository
+                                .findBySymbolAndExchangeAndMinuteTimeBetweenOrderByMinuteTimeAsc(
+                                                context.getSymbol(), context.getExchange(), from, to);
+                if (resolutions != null) {
+                        for (LiveMinuteResolution resolution : resolutions) {
+                                if (resolution.getStatus() == MinuteResolutionStatus.NO_TRADE_CONFIRMED) {
+                                        confirmedNoTrade.add(resolution.getMinuteTime());
+                                }
+                        }
+                }
+
+                for (LocalDateTime minute = from; !minute.isAfter(to); minute = minute.plusMinutes(1)) {
+                        if (!traded.contains(minute) && !confirmedNoTrade.contains(minute)) {
+                                return false;
+                        }
+                }
+                return true;
         }
 
         private boolean hasExactMinuteRange(

@@ -160,7 +160,102 @@ class EodReconciliationServiceTest {
         }
 
         @Test
-        void reconcile_shouldRepairMissingAndMismatchedCandles() {
+        void reconcile_shouldRepairMissingAndProvisionalCandles() {
+                LocalDate date = LocalDate.of(2026, 8, 24);
+                LocalDateTime first = date.atTime(9, 15);
+
+                MarketCandle providerFirst = candle(
+                                first,
+                                100.0,
+                                101.0,
+                                99.0,
+                                100.5,
+                                100L,
+                                CandleQualityStatus.LIVE,
+                                CandleProcessingStatus.RELEASED);
+
+                MarketCandle providerSecond = candleAt(first.plusMinutes(1));
+
+                MarketCandle providerThird = candleAt(first.plusMinutes(2));
+
+                MarketCandle mismatchedLocal = candle(
+                                first,
+                                90.0,
+                                91.0,
+                                89.0,
+                                90.5,
+                                50L,
+                                CandleQualityStatus.LIVE,
+                                CandleProcessingStatus.PROVISIONAL);
+
+                stubThreeMinuteDay(date);
+
+                when(marketDataProvider.fetchHistoricalOneMinuteCandles(
+                                "ONGC", date, date))
+                                .thenReturn(List.of(
+                                                providerFirst,
+                                                providerSecond,
+                                                providerThird));
+
+                when(marketCandleRepository
+                                .findBySymbolAndExchangeAndTimeframeAndCandleTimeBetweenOrderByCandleTimeAsc(
+                                                "ONGC",
+                                                "NSE",
+                                                CandleTimeframe.ONE_MINUTE,
+                                                date.atTime(9, 15),
+                                                date.atTime(15, 29)))
+                                .thenReturn(List.of(mismatchedLocal));
+
+                when(resolutionRepository
+                                .findBySymbolAndExchangeAndMinuteTimeBetweenOrderByMinuteTimeAsc(
+                                                anyString(),
+                                                anyString(),
+                                                any(),
+                                                any()))
+                                .thenReturn(List.of());
+
+                when(resolutionRepository
+                                .findBySymbolAndExchangeAndMinuteTime(
+                                                anyString(),
+                                                anyString(),
+                                                any()))
+                                .thenReturn(Optional.empty());
+
+                when(resolutionRepository.save(
+                                any(LiveMinuteResolution.class)))
+                                .thenAnswer(invocation -> invocation.getArgument(0));
+
+                when(marketCandleRepository.save(any(MarketCandle.class)))
+                                .thenAnswer(invocation -> invocation.getArgument(0));
+
+                when(dailyDataStatusService.checkCompleteness(
+                                "ONGC", "NSE", date))
+                                .thenReturn(completeResult(date));
+
+                when(timeProvider.nowDateTime())
+                                .thenReturn(date.atTime(16, 15));
+
+                EodReconciliationService.ReconciliationResult result = service.reconcile("ONGC", "NSE", date);
+
+                assertEquals(DataStatus.REPAIRED, result.status());
+                assertEquals(0, result.matchedCandles());
+                assertEquals(3, result.repairedCandles());
+
+                assertEquals(100.0, mismatchedLocal.getOpenPrice());
+                assertEquals(
+                                CandleQualityStatus.REPAIRED,
+                                mismatchedLocal.getQualityStatus());
+
+                verify(marketCandleRepository, atLeast(3))
+                                .save(any(MarketCandle.class));
+
+                verify(resolutionRepository, atLeast(3))
+                                .save(any(LiveMinuteResolution.class));
+        }
+
+
+        @Test
+        void reconcile_shouldKeepReleasedLiveCandleThatDiffersFromProvider() {
                 LocalDate date = LocalDate.of(2026, 8, 24);
                 LocalDateTime first = date.atTime(9, 15);
 
@@ -237,19 +332,20 @@ class EodReconciliationServiceTest {
 
                 EodReconciliationService.ReconciliationResult result = service.reconcile("ONGC", "NSE", date);
 
+                // R07: the websocket candle stays; only the two missing minutes are filled from the provider
                 assertEquals(DataStatus.REPAIRED, result.status());
-                assertEquals(0, result.matchedCandles());
-                assertEquals(3, result.repairedCandles());
+                assertEquals(1, result.matchedCandles());
+                assertEquals(2, result.repairedCandles());
 
-                assertEquals(100.0, mismatchedLocal.getOpenPrice());
-                assertEquals(
-                                CandleQualityStatus.REPAIRED,
-                                mismatchedLocal.getQualityStatus());
+                assertEquals(90.0, mismatchedLocal.getOpenPrice());
+                assertEquals(50L, mismatchedLocal.getVolume());
+                org.junit.jupiter.api.Assertions.assertNotEquals("EOD_RECONCILIATION", mismatchedLocal.getSource());
+                assertEquals(CandleQualityStatus.RECONCILED, mismatchedLocal.getQualityStatus());
 
-                verify(marketCandleRepository, atLeast(3))
+                verify(marketCandleRepository, atLeast(2))
                                 .save(any(MarketCandle.class));
 
-                verify(resolutionRepository, atLeast(3))
+                verify(resolutionRepository, atLeast(2))
                                 .save(any(LiveMinuteResolution.class));
         }
 

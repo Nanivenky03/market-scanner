@@ -5,6 +5,7 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import com.trading.scanner.model.InstrumentMaster;
 import com.trading.scanner.repository.InstrumentMasterRepository;
 import lombok.RequiredArgsConstructor;
+import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Service;
 
 import java.nio.charset.StandardCharsets;
@@ -14,6 +15,7 @@ import java.time.ZoneId;
 import java.util.Locale;
 import java.util.Optional;
 
+@Slf4j
 @Service
 @RequiredArgsConstructor
 public class AngelOneTickParserService {
@@ -70,8 +72,10 @@ public class AngelOneTickParserService {
                     tokenCache.put(inst.getBrokerToken().trim(), inst);
                 }
             }
-        } catch (Exception ignored) {
-            // Ignored on early startup before tables are populated
+        } catch (Exception ex) {
+            // On early startup the table may not exist yet; the previous cache (if any) is kept.
+            log.warn("[TICK_PARSER] Instrument token cache refresh failed: {}; keeping {} cached tokens",
+                    ex.getMessage(), tokenCache.size());
         }
     }
 

@@ -73,12 +73,19 @@ public class PortfolioState {
      */
     public double calculateTotalCommittedMargin(double leverageFactor) {
         double leverage = leverageFactor > 0.0 ? leverageFactor : 5.0;
-        return openPositions.values().stream()
-                .mapToDouble(pos -> {
+        return calculateTotalCommittedMargin(symbol -> leverage);
+    }
+
+    /** Same, with each open position's own MIS multiple (they differ per stock). */
+    public double calculateTotalCommittedMargin(java.util.function.ToDoubleFunction<String> leverageBySymbol) {
+        return openPositions.entrySet().stream()
+                .mapToDouble(entry -> {
+                    PositionSnapshot pos = entry.getValue();
                     if (pos == null || pos.currentQuantity() == null || pos.entryPrice() == null) {
                         return 0.0;
                     }
-                    return (pos.currentQuantity() * pos.entryPrice()) / leverage;
+                    double leverage = leverageBySymbol.applyAsDouble(entry.getKey());
+                    return (pos.currentQuantity() * pos.entryPrice()) / (leverage > 0.0 ? leverage : 1.0);
                 })
                 .sum();
     }
@@ -94,7 +101,8 @@ public class PortfolioState {
                         return 0.0;
                     }
                     return com.trading.scanner.risk.BrokerChargesCalculator.estimateExitCharges(
-                            pos.currentQuantity(), pos.entryPrice());
+                            pos.currentQuantity(), pos.entryPrice(),
+                            com.trading.scanner.risk.BrokerChargesCalculator.modelFor(mode));
                 })
                 .sum();
     }
@@ -105,6 +113,12 @@ public class PortfolioState {
      */
     public double calculateAvailableMargin(double leverageFactor) {
         double committed = calculateTotalCommittedMargin(leverageFactor);
+        double reservedExit = calculateTotalReservedExitFriction();
+        return Math.max(0.0, this.currentCapital - committed - reservedExit);
+    }
+
+    public double calculateAvailableMargin(java.util.function.ToDoubleFunction<String> leverageBySymbol) {
+        double committed = calculateTotalCommittedMargin(leverageBySymbol);
         double reservedExit = calculateTotalReservedExitFriction();
         return Math.max(0.0, this.currentCapital - committed - reservedExit);
     }
