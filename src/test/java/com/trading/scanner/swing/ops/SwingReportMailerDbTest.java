@@ -156,7 +156,11 @@ class SwingReportMailerDbTest extends SwingDbTestBase {
         MimeMessage sent = captor.getValue();
         assertEquals("Mithron Newsletter - 30 Nov 2026", sent.getSubject());
         assertEquals("owner@example.com", sent.getAllRecipients()[0].toString());
-        assertTrue(sent.getDataHandler().getContentType().toLowerCase().contains("text/html"));
+        sent.saveChanges();
+        var out = new java.io.ByteArrayOutputStream();
+        sent.writeTo(out);
+        String raw = out.toString(java.nio.charset.StandardCharsets.ISO_8859_1).toLowerCase();
+        assertTrue(raw.contains("text/html") && raw.contains("image/png") && raw.contains("content-id: <mithronlogo>"), "an html mail with the logo as an inline part");
     }
 
     @Test

@@ -35,7 +35,9 @@ import java.util.Map;
 @ConditionalOnProperty(name = "swing.enabled", havingValue = "true")
 public class SwingReportMailer {
 
-    static final String GREEN = "#12805c", RED = "#c0392b", AMBER = "#b7791f", GREY = "#6b7c8d";
+    static final String GREEN = "#16A34A", RED = "#DC2626", AMBER = "#374151", GREY = "#6B7280";
+    /** The logo of the header, sent inline with the mail (mail programs do not show inline SVG). */
+    static final String LOGO_CID = "mithronlogo";
     private static final DateTimeFormatter LONG_DATE = DateTimeFormatter.ofPattern("EEEE d MMM yyyy", Locale.ENGLISH);
     private static final DateTimeFormatter SHORT_DATE = DateTimeFormatter.ofPattern("dd MMM", Locale.ENGLISH);
 
@@ -67,19 +69,26 @@ public class SwingReportMailer {
         Path dir = Path.of(swing.archiveDir()).resolve("reports");
         Files.createDirectories(dir);
         Path file = dir.resolve("swing_summary_" + day + ".html");
-        Files.writeString(file, html.toString(), StandardCharsets.UTF_8);
+        Files.writeString(file, html.toString().replace("cid:" + LOGO_CID, logoDataUri()), StandardCharsets.UTF_8);        // the saved page shows the logo without the mail's inline part
         if (!newsletterEnabled) return "saved " + file + "; the newsletter mail is switched off (swing.newsletter-enabled=false)";
         var alert = properties.getAlert();
         JavaMailSender sender = mail.getIfAvailable();
         if (sender == null || !alert.isEmailEnabled() || alert.getEmailTo() == null || alert.getEmailTo().isBlank()) return "saved " + file + "; mail is not configured";
         MimeMessage message = sender.createMimeMessage();
-        MimeMessageHelper helper = new MimeMessageHelper(message, false, "UTF-8");
+        MimeMessageHelper helper = new MimeMessageHelper(message, true, "UTF-8");
         if (alert.getEmailFrom() != null && !alert.getEmailFrom().isBlank()) helper.setFrom(alert.getEmailFrom());
         helper.setTo(alert.getEmailTo().split("\\s*,\\s*"));
         helper.setSubject("Mithron Newsletter - " + day.format(DateTimeFormatter.ofPattern("dd MMM yyyy", Locale.ENGLISH)));
         helper.setText(html.toString(), true);
+        helper.addInline(LOGO_CID, new org.springframework.core.io.ClassPathResource("swing/mithron-logo.png"), "image/png");
         sender.send(message);
         return "mailed to " + alert.getEmailTo() + " and saved " + file;
+    }
+
+    private static String logoDataUri() throws java.io.IOException {
+        try (var in = new org.springframework.core.io.ClassPathResource("swing/mithron-logo.png").getInputStream()) {
+            return "data:image/png;base64," + java.util.Base64.getEncoder().encodeToString(in.readAllBytes());
+        }
     }
 
     /** Removes saved summaries older than the retention (60 days). */
@@ -164,12 +173,11 @@ public class SwingReportMailer {
         double totalReturn = net > 0 ? total / net - 1 : Double.NaN, benchReturn = net > 0 && !Double.isNaN(benchValue) ? benchValue / net - 1 : Double.NaN;
 
         StringBuilder h = new StringBuilder(32_000);
-        h.append("<table role=\"presentation\" width=\"100%\" cellpadding=\"0\" cellspacing=\"0\" style=\"background:#eef1f5;margin-bottom:24px;\"><tr><td align=\"center\" style=\"padding:18px 8px;\">")
-                .append("<table role=\"presentation\" width=\"680\" cellpadding=\"0\" cellspacing=\"0\" style=\"width:680px;max-width:100%;background:#ffffff;border-radius:10px;overflow:hidden;font-family:Segoe UI,Arial,Helvetica,sans-serif;color:#1c2733;\">");
-        h.append("<tr><td style=\"background:#0f2a43;padding:18px 24px;\"><table role=\"presentation\" width=\"100%\"><tr><td style=\"color:#ffffff;\">")
-                .append("<span style=\"display:inline-block;width:30px;height:30px;line-height:30px;text-align:center;background:#2ec4b6;color:#0f2a43;font-weight:700;border-radius:6px;font-size:18px;\">M</span>")
-                .append("<span style=\"font-size:20px;font-weight:600;letter-spacing:.5px;margin-left:8px;vertical-align:top;line-height:30px;\">MITHRON</span>")
-                .append("</td><td align=\"right\" style=\"color:#9fb6cc;font-size:12px;\">").append(day.format(LONG_DATE)).append("<br>Swing newsletter</td></tr></table></td></tr>");
+        h.append("<table role=\"presentation\" width=\"100%\" cellpadding=\"0\" cellspacing=\"0\" style=\"background:#F4F6F8;margin-bottom:24px;\"><tr><td align=\"center\" style=\"padding:18px 8px;\">")
+                .append("<table role=\"presentation\" width=\"680\" cellpadding=\"0\" cellspacing=\"0\" style=\"width:680px;max-width:100%;background:#ffffff;border:1px solid #E5E7EB;border-radius:10px;overflow:hidden;font-family:Inter,Segoe UI,Arial,Helvetica,sans-serif;color:#111827;\">");
+        h.append("<tr><td style=\"background:#111827;padding:14px 24px;\"><table role=\"presentation\" width=\"100%\"><tr><td style=\"color:#ffffff;\">")
+                .append("<img src=\"cid:").append(LOGO_CID).append("\" height=\"46\" alt=\"MITHRON\" style=\"display:block;height:46px;border:0;\">")
+                .append("</td><td align=\"right\" style=\"color:#9CA3AF;font-size:12px;\">").append(day.format(LONG_DATE)).append("<br><span style=\"font-size:9px;letter-spacing:.14em;text-transform:uppercase;\">Swing newsletter</span></td></tr></table></td></tr>");
 
         attention(h, portfolio, day);
 
@@ -188,7 +196,7 @@ public class SwingReportMailer {
 
         String night = first("SELECT to_char(max(finished_at) AT TIME ZONE 'Asia/Kolkata', 'HH24:MI') FROM swing.ops_job_run WHERE job_code = 'NIGHTLY' AND business_date = ? AND job_status = 'SUCCEEDED'", Date.valueOf(day));
         String feed = first("SELECT to_char(max(finished_at) AT TIME ZONE 'Asia/Kolkata', 'DD Mon HH24:MI') FROM swing.ops_job_run WHERE step_code = 'CA_SYNC' AND job_status = 'SUCCEEDED'");
-        h.append("<tr><td style=\"padding:20px 24px;\"><div style=\"border-top:1px solid #e6ebf0;padding-top:12px;font-size:11px;color:#8494a5;\">")
+        h.append("<tr><td style=\"padding:20px 24px;\"><div style=\"border-top:1px solid #E5E7EB;padding-top:12px;font-size:11px;color:#9CA3AF;\">")
                 .append("Night run finished ").append(esc(night == null ? "?" : night)).append(" &middot; announcement feed last loaded ").append(esc(feed == null ? "never" : feed)).append(" &middot; prices of ").append(day)
                 .append("<br>Orders are sent one at a time, in the same windows and steps for paper and real money. XIRR counts every deposit and withdrawal; the Nifty 50 line buys index units with the same money on the same days.</div></td></tr>");
         h.append("</table></td></tr></table>");
@@ -205,7 +213,7 @@ public class SwingReportMailer {
         for (var r : jdbc.queryForList("SELECT c.current_symbol sym, o.order_status st, o.reject_code, o.order_note, o.order_purpose FROM swing.sim_trade_order o JOIN swing.symbol_config c USING (security_id) WHERE o.portfolio_id = ? AND o.planned_for_date = ? AND o.order_status IN ('REJECTED', 'PARTIAL') ORDER BY o.order_id", portfolio, Date.valueOf(day)))
             items.add("Order " + esc(String.valueOf(r.get("order_purpose"))) + " <b>" + esc(String.valueOf(r.get("sym"))) + "</b> " + esc(String.valueOf(r.get("st")).toLowerCase(Locale.ENGLISH)) + (r.get("reject_code") == null ? "" : " (" + esc(String.valueOf(r.get("reject_code"))) + ")") + (r.get("order_note") == null ? "" : ": " + esc(String.valueOf(r.get("order_note")))));
         if (items.isEmpty()) return;
-        h.append("<tr><td style=\"padding:16px 24px 0 24px;\"><table role=\"presentation\" width=\"100%\" style=\"background:#fff4e5;border-left:4px solid #f59e0b;border-radius:4px;\"><tr><td style=\"padding:10px 14px;font-size:13px;color:#7a4a00;\"><b>")
+        h.append("<tr><td style=\"padding:16px 24px 0 24px;\"><table role=\"presentation\" width=\"100%\" style=\"background:#ffffff;border:1px solid #E5E7EB;border-left:3px solid #DC2626;border-radius:6px;\"><tr><td style=\"padding:10px 14px;font-size:13px;color:#374151;\"><b>")
                 .append(items.size()).append(items.size() == 1 ? " thing needs you" : " things need you").append("</b><br>");
         for (String i : items) h.append("&bull; ").append(i).append("<br>");
         h.append("</td></tr></table></td></tr>");
@@ -220,17 +228,17 @@ public class SwingReportMailer {
         String vol = r.get("vol") == null ? "n/a" : String.format(Locale.ENGLISH, "%.1f%%", Double.parseDouble((String) r.get("vol")) * 100);
         String index = r.get("idx") == null || r.get("sma") == null ? "n/a" : String.format(Locale.ENGLISH, "%,.1f", Double.parseDouble((String) r.get("idx")));
         String avg = r.get("sma") == null ? "n/a" : String.format(Locale.ENGLISH, "%,.1f", Double.parseDouble((String) r.get("sma")));
-        h.append("<tr><td style=\"padding:8px 24px 0 24px;font-size:12px;color:#44566a;\">Trading: <b style=\"color:").append(allowed ? GREEN : RED).append(";\">").append(allowed ? "ALLOWED" : "NOT ALLOWED (no new buys, exits still run)")
+        h.append("<tr><td style=\"padding:8px 24px 0 24px;font-size:12px;color:#374151;\">Trading: <b style=\"color:").append(allowed ? GREEN : RED).append(";\">").append(allowed ? "ALLOWED" : "NOT ALLOWED (no new buys, exits still run)")
                 .append("</b> &nbsp;&middot;&nbsp; Nifty 50 20-day volatility ").append(vol).append(" (limit 18%)")
                 .append(" &nbsp;&middot;&nbsp; Small-stock index ").append(index).append(" is <b style=\"color:").append(idxOk ? GREEN : RED).append(";\">").append(idxOk ? "above" : "below").append("</b> its 50-day average ").append(avg).append("</td></tr>");
     }
 
     private void positions(StringBuilder h, List<Map<String, Object>> positions, double total) {
-        h.append("<tr><td style=\"padding:20px 24px 0 24px;\"><div style=\"font-size:15px;font-weight:700;margin-bottom:8px;\">Open positions <span style=\"font-weight:400;color:").append(GREY).append(";font-size:12px;\">(")
+        h.append("<tr><td style=\"padding:20px 24px 0 24px;\"><div style=\"font-size:13px;font-weight:600;margin-bottom:8px;\">Open positions <span style=\"font-weight:400;color:").append(GREY).append(";font-size:12px;\">(")
                 .append(positions.stream().filter(p -> "EQUITY".equals(p.get("typ"))).count()).append(" stocks)</span></div>");
         if (positions.isEmpty()) { h.append("<div style=\"font-size:12px;color:").append(GREY).append(";\">Nothing held.</div></td></tr>"); return; }
         h.append("<table role=\"presentation\" width=\"100%\" cellpadding=\"0\" cellspacing=\"0\" style=\"font-size:12px;border-collapse:collapse;\">")
-                .append("<tr style=\"background:#f0f4f8;color:#44566a;text-align:right;\"><td align=\"left\" style=\"padding:7px 6px;\">Stock</td><td style=\"padding:7px 6px;\">Held</td><td style=\"padding:7px 6px;\">Entry</td><td style=\"padding:7px 6px;\">Price</td><td style=\"padding:7px 6px;\">P/L</td><td style=\"padding:7px 6px;\">200-day avg (exit)</td><td style=\"padding:7px 6px;\">Cushion</td><td style=\"padding:7px 6px;\">Week</td></tr>");
+                .append("<tr style=\"background:#FAFAFA;color:#9CA3AF;font-size:10px;text-transform:uppercase;letter-spacing:.09em;text-align:right;\"><td align=\"left\" style=\"padding:7px 6px;\">Stock</td><td style=\"padding:7px 6px;\">Held</td><td style=\"padding:7px 6px;\">Entry</td><td style=\"padding:7px 6px;\">Price</td><td style=\"padding:7px 6px;\">P/L</td><td style=\"padding:7px 6px;\">200-day avg (exit)</td><td style=\"padding:7px 6px;\">Cushion</td><td style=\"padding:7px 6px;\">Week</td></tr>");
         for (var p : positions) {
             boolean etf = "ETF".equals(p.get("typ"));
             double qty = num(p, "qty"), px = num(p, "px"), avg = num(p, "avg"), value = qty * px;
@@ -240,8 +248,8 @@ public class SwingReportMailer {
             double week = p.get("week_ago") == null ? Double.NaN : px / num(p, "week_ago") - 1;
             double months = ChronoUnit.DAYS.between(((Date) p.get("opened_on")).toLocalDate(), LocalDate.now()) / 30.44;
             boolean near = !etf && !Double.isNaN(cushion) && cushion < 0.03;
-            h.append("<tr style=\"text-align:right;border-bottom:1px solid #e6ebf0;").append(near ? "background:#fff8f6;" : etf ? "background:#f5f8fb;" : "").append("\"><td align=\"left\" style=\"padding:7px 6px;\"><b>").append(esc(String.valueOf(p.get("sym")))).append("</b>")
-                    .append(near ? " <span style=\"background:#fde2dd;color:#a1301f;border-radius:3px;padding:1px 4px;font-size:10px;\">NEAR EXIT</span>" : "").append(etf ? " <span style=\"color:" + GREY + ";\">(parked cash)</span>" : "")
+            h.append("<tr style=\"text-align:right;border-bottom:1px solid #F3F4F6;").append(near ? "background:#FAFAFA;" : etf ? "background:#FAFAFA;" : "").append("\"><td align=\"left\" style=\"padding:7px 6px;\"><b>").append(esc(String.valueOf(p.get("sym")))).append("</b>")
+                    .append(near ? " <span style=\"background:#FEE2E2;color:#B91C1C;border-radius:4px;padding:1px 5px;font-size:9px;letter-spacing:.1em;\">NEAR EXIT</span>" : "").append(etf ? " <span style=\"color:" + GREY + ";\">(parked cash)</span>" : "")
                     .append("<br><span style=\"color:").append(GREY).append(";\">").append(inr(value)).append(" &middot; ").append(String.format(Locale.ENGLISH, "%.1f%%", total > 0 ? value / total * 100 : 0)).append("</span></td>")
                     .append("<td style=\"padding:7px 6px;\">").append(etf ? "" : String.format(Locale.ENGLISH, "%.1f mo", months)).append("</td><td style=\"padding:7px 6px;\">").append(num2(avg)).append("</td><td style=\"padding:7px 6px;\">").append(num2(px)).append("</td>")
                     .append("<td style=\"padding:7px 6px;color:").append(color(pl)).append(";\"><b>").append(pct(pl)).append("</b></td><td style=\"padding:7px 6px;\">").append(etf || sma == null ? "" : num2(sma)).append("</td>")
@@ -254,9 +262,9 @@ public class SwingReportMailer {
         var rows = jdbc.queryForList("SELECT o.order_id, o.side, o.order_purpose purpose, c.current_symbol sym, o.quantity qty, o.filled_quantity filled, o.order_status st, o.order_note note, o.reject_code, o.attempts, o.limit_price::float8 lim, "
                 + "to_char(min(e.executed_at) AT TIME ZONE 'Asia/Kolkata', 'HH24:MI') at, sum(e.gross_value)::float8 gross, sum(e.charges_total)::float8 fees FROM swing.sim_trade_order o JOIN swing.symbol_config c USING (security_id) "
                 + "LEFT JOIN swing.sim_trade_execution e ON e.order_id = o.order_id WHERE o.portfolio_id = ? AND o.planned_for_date = ? AND o.order_status <> 'PLANNED' GROUP BY o.order_id, c.current_symbol ORDER BY o.order_id", portfolio, Date.valueOf(day));
-        h.append("<tr><td style=\"padding:20px 24px 0 24px;\"><div style=\"font-size:15px;font-weight:700;margin-bottom:8px;\">Today&rsquo;s orders</div>");
+        h.append("<tr><td style=\"padding:20px 24px 0 24px;\"><div style=\"font-size:13px;font-weight:600;margin-bottom:8px;\">Today&rsquo;s orders</div>");
         if (rows.isEmpty()) { h.append("<div style=\"font-size:12px;color:").append(GREY).append(";\">No orders today.</div></td></tr>"); return; }
-        h.append("<table role=\"presentation\" width=\"100%\" cellpadding=\"0\" cellspacing=\"0\" style=\"font-size:12px;border-collapse:collapse;\"><tr style=\"background:#f0f4f8;color:#44566a;text-align:right;\"><td align=\"left\" style=\"padding:7px 6px;\">Time</td><td align=\"left\" style=\"padding:7px 6px;\">Order</td><td style=\"padding:7px 6px;\">Qty</td><td style=\"padding:7px 6px;\">Avg price</td><td style=\"padding:7px 6px;\">Value</td><td style=\"padding:7px 6px;\">Charges</td><td align=\"left\" style=\"padding:7px 6px;\">Result</td></tr>");
+        h.append("<table role=\"presentation\" width=\"100%\" cellpadding=\"0\" cellspacing=\"0\" style=\"font-size:12px;border-collapse:collapse;\"><tr style=\"background:#FAFAFA;color:#9CA3AF;font-size:10px;text-transform:uppercase;letter-spacing:.09em;text-align:right;\"><td align=\"left\" style=\"padding:7px 6px;\">Time</td><td align=\"left\" style=\"padding:7px 6px;\">Order</td><td style=\"padding:7px 6px;\">Qty</td><td style=\"padding:7px 6px;\">Avg price</td><td style=\"padding:7px 6px;\">Value</td><td style=\"padding:7px 6px;\">Charges</td><td align=\"left\" style=\"padding:7px 6px;\">Result</td></tr>");
         for (var r : rows) {
             long filled = ((Number) r.get("filled")).longValue(), qty = ((Number) r.get("qty")).longValue();
             double gross = r.get("gross") == null ? 0 : ((Number) r.get("gross")).doubleValue(), fees = r.get("fees") == null ? 0 : ((Number) r.get("fees")).doubleValue();
@@ -264,7 +272,7 @@ public class SwingReportMailer {
             String result = switch (st) { case "FILLED" -> "filled"; case "PARTIAL" -> "partial: " + filled + " of " + qty; case "REJECTED" -> "refused" + (r.get("reject_code") == null ? "" : " (" + r.get("reject_code") + ")"); default -> "not filled"; };
             String col = st.equals("FILLED") ? GREEN : st.equals("PARTIAL") ? AMBER : RED;
             boolean buy = "BUY".equals(r.get("side"));
-            h.append("<tr style=\"text-align:right;border-bottom:1px solid #e6ebf0;\"><td align=\"left\" style=\"padding:7px 6px;\">").append(r.get("at") == null ? "" : r.get("at")).append("</td><td align=\"left\" style=\"padding:7px 6px;\"><span style=\"color:").append(buy ? GREEN : RED).append(";\"><b>")
+            h.append("<tr style=\"text-align:right;border-bottom:1px solid #F3F4F6;\"><td align=\"left\" style=\"padding:7px 6px;\">").append(r.get("at") == null ? "" : r.get("at")).append("</td><td align=\"left\" style=\"padding:7px 6px;\"><span style=\"color:").append(buy ? GREEN : RED).append(";\"><b>")
                     .append("PARKING".equals(r.get("purpose")) ? "PARK" : r.get("side")).append("</b></span> ").append(esc(String.valueOf(r.get("sym")))).append("</td><td style=\"padding:7px 6px;\">").append(filled > 0 ? filled : qty).append("</td><td style=\"padding:7px 6px;\">")
                     .append(filled > 0 ? num2(gross / filled) : "").append("</td><td style=\"padding:7px 6px;\">").append(filled > 0 ? inr(gross) : "").append("</td><td style=\"padding:7px 6px;\">").append(filled > 0 ? num2(fees) : "")
                     .append("</td><td align=\"left\" style=\"padding:7px 6px;color:").append(col).append(";\">").append(esc(result)).append(r.get("note") == null ? "" : " &middot; " + esc(String.valueOf(r.get("note")))).append("</td></tr>");
@@ -286,14 +294,14 @@ public class SwingReportMailer {
         var rows = jdbc.queryForList("SELECT s.signal_type typ, s.reason_code reason, s.rank_no, c.current_symbol sym, s.signal_close_price::float8 close, i.sma_50::float8 sma50, i.sma_200::float8 sma200, i.high_252::float8 high252, i.momentum_126::float8 mom "
                 + "FROM swing.strategy_signal s JOIN swing.strategy_run r USING (run_id) JOIN swing.symbol_config c USING (security_id) LEFT JOIN swing.daily_stock_indicators i ON i.security_id = s.security_id AND i.trade_date = r.business_date "
                 + "WHERE r.portfolio_id = ? AND r.business_date = ? AND r.run_status = 'COMPLETED' ORDER BY (s.signal_type = 'ENTRY'), s.rank_no, c.current_symbol", portfolio, Date.valueOf(day));
-        h.append("<tr><td style=\"padding:20px 24px 0 24px;\"><div style=\"font-size:15px;font-weight:700;margin-bottom:8px;\">Signals for tomorrow <span style=\"font-weight:400;color:").append(GREY).append(";font-size:12px;\">(from tonight&rsquo;s close)</span></div>");
+        h.append("<tr><td style=\"padding:20px 24px 0 24px;\"><div style=\"font-size:13px;font-weight:600;margin-bottom:8px;\">Signals for tomorrow <span style=\"font-weight:400;color:").append(GREY).append(";font-size:12px;\">(from tonight&rsquo;s close)</span></div>");
         if (rows.isEmpty()) { h.append("<div style=\"font-size:12px;color:").append(GREY).append(";\">No signals.</div></td></tr>"); return; }
-        h.append("<table role=\"presentation\" width=\"100%\" cellpadding=\"0\" cellspacing=\"0\" style=\"font-size:12px;border-collapse:collapse;\"><tr style=\"background:#f0f4f8;color:#44566a;text-align:right;\"><td align=\"left\" style=\"padding:7px 6px;\">Signal</td><td align=\"left\" style=\"padding:7px 6px;\">Why</td><td style=\"padding:7px 6px;\">Close</td><td style=\"padding:7px 6px;\">50d</td><td style=\"padding:7px 6px;\">200d</td><td style=\"padding:7px 6px;\">252d high</td><td style=\"padding:7px 6px;\">6-mo mom.</td></tr>");
+        h.append("<table role=\"presentation\" width=\"100%\" cellpadding=\"0\" cellspacing=\"0\" style=\"font-size:12px;border-collapse:collapse;\"><tr style=\"background:#FAFAFA;color:#9CA3AF;font-size:10px;text-transform:uppercase;letter-spacing:.09em;text-align:right;\"><td align=\"left\" style=\"padding:7px 6px;\">Signal</td><td align=\"left\" style=\"padding:7px 6px;\">Why</td><td style=\"padding:7px 6px;\">Close</td><td style=\"padding:7px 6px;\">50d</td><td style=\"padding:7px 6px;\">200d</td><td style=\"padding:7px 6px;\">252d high</td><td style=\"padding:7px 6px;\">6-mo mom.</td></tr>");
         int shown = 0;
         for (var r : rows) {
             if (++shown > 25) break;
             boolean entry = "ENTRY".equals(r.get("typ"));
-            h.append("<tr style=\"text-align:right;border-bottom:1px solid #e6ebf0;\"><td align=\"left\" style=\"padding:7px 6px;\"><span style=\"color:").append(entry ? GREEN : RED).append(";\"><b>").append(entry ? "BUY #" + r.get("rank_no") : "PARTIAL_EXIT".equals(r.get("typ")) ? "SELL PART" : "SELL").append("</b></span> ").append(esc(String.valueOf(r.get("sym"))))
+            h.append("<tr style=\"text-align:right;border-bottom:1px solid #F3F4F6;\"><td align=\"left\" style=\"padding:7px 6px;\"><span style=\"color:").append(entry ? GREEN : RED).append(";\"><b>").append(entry ? "BUY #" + r.get("rank_no") : "PARTIAL_EXIT".equals(r.get("typ")) ? "SELL PART" : "SELL").append("</b></span> ").append(esc(String.valueOf(r.get("sym"))))
                     .append("</td><td align=\"left\" style=\"padding:7px 6px;\">").append(esc(why(String.valueOf(r.get("reason")), r.get("rank_no")))).append("</td><td style=\"padding:7px 6px;\">").append(r.get("close") == null ? "" : num2(num(r, "close")))
                     .append("</td><td style=\"padding:7px 6px;\">").append(r.get("sma50") == null ? "" : num2(num(r, "sma50"))).append("</td><td style=\"padding:7px 6px;\">").append(r.get("sma200") == null ? "" : num2(num(r, "sma200")))
                     .append("</td><td style=\"padding:7px 6px;\">").append(r.get("high252") == null ? "" : num2(num(r, "high252"))).append("</td><td style=\"padding:7px 6px;\">").append(r.get("mom") == null ? "" : pct(num(r, "mom"))).append("</td></tr>");
@@ -307,9 +315,9 @@ public class SwingReportMailer {
         var rows = jdbc.queryForList("SELECT a.ex_date, c.current_symbol sym, a.action_type typ, a.action_status st, a.review_reason, a.review_note, a.held_by_portfolio held, a.observed_factor::float8 obs, r.subject "
                 + "FROM swing.corporate_actions a JOIN swing.symbol_config c USING (security_id) LEFT JOIN swing.raw_nse_corporate_actions r USING (raw_action_id) "
                 + "WHERE a.ex_date BETWEEN ? AND ? AND (a.action_status = 'NEEDS_REVIEW' OR EXISTS (SELECT 1 FROM swing.sim_position p WHERE p.security_id = a.security_id AND p.position_status = 'OPEN')) ORDER BY a.ex_date, c.current_symbol LIMIT 30", Date.valueOf(day), Date.valueOf(end));
-        h.append("<tr><td style=\"padding:20px 24px 0 24px;\"><div style=\"font-size:15px;font-weight:700;margin-bottom:8px;\">Corporate actions <span style=\"font-weight:400;color:").append(GREY).append(";font-size:12px;\">(held stocks, today to ").append(end.format(SHORT_DATE)).append(")</span></div>");
+        h.append("<tr><td style=\"padding:20px 24px 0 24px;\"><div style=\"font-size:13px;font-weight:600;margin-bottom:8px;\">Corporate actions <span style=\"font-weight:400;color:").append(GREY).append(";font-size:12px;\">(held stocks, today to ").append(end.format(SHORT_DATE)).append(")</span></div>");
         if (rows.isEmpty()) { h.append("<div style=\"font-size:12px;color:").append(GREY).append(";\">None for the stocks held.</div></td></tr>"); return; }
-        h.append("<table role=\"presentation\" width=\"100%\" cellpadding=\"0\" cellspacing=\"0\" style=\"font-size:12px;border-collapse:collapse;\"><tr style=\"background:#f0f4f8;color:#44566a;text-align:left;\"><td style=\"padding:7px 6px;\">Ex-date</td><td style=\"padding:7px 6px;\">Stock</td><td style=\"padding:7px 6px;\">Action</td><td style=\"padding:7px 6px;\">Handling</td></tr>");
+        h.append("<table role=\"presentation\" width=\"100%\" cellpadding=\"0\" cellspacing=\"0\" style=\"font-size:12px;border-collapse:collapse;\"><tr style=\"background:#FAFAFA;color:#9CA3AF;font-size:10px;text-transform:uppercase;letter-spacing:.09em;text-align:left;\"><td style=\"padding:7px 6px;\">Ex-date</td><td style=\"padding:7px 6px;\">Stock</td><td style=\"padding:7px 6px;\">Action</td><td style=\"padding:7px 6px;\">Handling</td></tr>");
         for (var r : rows) {
             String st = String.valueOf(r.get("st")), typ = String.valueOf(r.get("typ"));
             String handling = switch (st) {
@@ -321,7 +329,7 @@ public class SwingReportMailer {
             };
             String col = st.equals("NEEDS_REVIEW") ? RED : st.equals("PENDING") ? AMBER : st.equals("APPLIED") ? GREEN : GREY;
             LocalDate ex = ((Date) r.get("ex_date")).toLocalDate();
-            h.append("<tr style=\"border-bottom:1px solid #e6ebf0;\"><td style=\"padding:7px 6px;\">").append(ex.equals(day) ? "today" : ex.format(SHORT_DATE)).append("</td><td style=\"padding:7px 6px;\"><b>").append(esc(String.valueOf(r.get("sym")))).append("</b></td><td style=\"padding:7px 6px;\">")
+            h.append("<tr style=\"border-bottom:1px solid #F3F4F6;\"><td style=\"padding:7px 6px;\">").append(ex.equals(day) ? "today" : ex.format(SHORT_DATE)).append("</td><td style=\"padding:7px 6px;\"><b>").append(esc(String.valueOf(r.get("sym")))).append("</b></td><td style=\"padding:7px 6px;\">")
                     .append(esc(r.get("subject") != null ? String.valueOf(r.get("subject")) : typ)).append("</td><td style=\"padding:7px 6px;color:").append(col).append(";\">").append(esc(handling)).append("</td></tr>");
         }
         h.append("</table></td></tr>");
@@ -330,8 +338,8 @@ public class SwingReportMailer {
     // ------------------------------------------------------------------ formatting
 
     private static void tile(StringBuilder h, String label, String value, String sub, String subColor) {
-        h.append("<td width=\"25%\" style=\"padding:4px;\"><table role=\"presentation\" width=\"100%\" style=\"background:#f5f8fb;border-radius:8px;\"><tr><td style=\"padding:10px 12px;\"><div style=\"font-size:11px;color:").append(GREY).append(";\">").append(label)
-                .append("</div><div style=\"font-size:19px;font-weight:700;\">").append(value).append("</div><div style=\"font-size:12px;color:").append(subColor).append(";\">").append(sub).append("</div></td></tr></table></td>");
+        h.append("<td width=\"25%\" style=\"padding:4px;vertical-align:top;\"><table role=\"presentation\" width=\"100%\" style=\"background:#ffffff;border:1px solid #E5E7EB;border-radius:8px;\"><tr><td style=\"padding:12px 14px;\"><div style=\"font-size:10px;font-weight:500;letter-spacing:.09em;text-transform:uppercase;color:#9CA3AF;\">").append(label)
+                .append("</div><div style=\"font-size:22px;font-weight:600;letter-spacing:-.025em;color:#111827;\">").append(value).append("</div><div style=\"font-size:12px;color:").append(subColor).append(";\">").append(sub).append("</div></td></tr></table></td>");
     }
 
     private static double num(Map<String, Object> row, String key) {
