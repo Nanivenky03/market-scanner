@@ -85,11 +85,21 @@ public class DatabaseBackupService {
     ) {}
 
     /**
-     * Executes a PostgreSQL database dump using pg_dump with custom compression (-Fc).
+     * Executes a PostgreSQL database dump using pg_dump with custom compression (-Fc). The swing schema is left out: it has its own
+     * dump (createSwingBackup), so the two systems can be restored independently.
      */
     public synchronized BackupResult createBackup(String triggerReason) {
-        log.info("[BACKUP] Starting automated database backup. triggerReason='{}', directory='{}'",
-                triggerReason, backupDirectory);
+        return runDump(triggerReason, false);
+    }
+
+    /** Dumps only the swing schema, to its own file (database_swing_date.dump), with its own retention. */
+    public synchronized BackupResult createSwingBackup(String triggerReason) {
+        return runDump(triggerReason, true);
+    }
+
+    private BackupResult runDump(String triggerReason, boolean swing) {
+        log.info("[BACKUP] Starting automated {} backup. triggerReason='{}', directory='{}'",
+                swing ? "swing schema" : "database", triggerReason, backupDirectory);
 
         try {
             Path targetDir = Paths.get(backupDirectory).toAbsolutePath().normalize();
@@ -102,7 +112,7 @@ public class DatabaseBackupService {
             DatabaseConnectionDetails db = parseConnectionDetails(datasourceUrl);
 
             String dateStr = LocalDate.now().format(DateTimeFormatter.ISO_LOCAL_DATE);
-            String fileName = backupFileName(db.databaseName(), dateStr);
+            String fileName = swing ? swingBackupFileName(db.databaseName(), dateStr) : backupFileName(db.databaseName(), dateStr);
             Path targetFile = targetDir.resolve(fileName);
 
             checkFreeSpace(targetDir);
@@ -116,8 +126,11 @@ public class DatabaseBackupService {
                     "-d", db.databaseName(),
                     "-Fc"
             ));
-            for (String table : excludedTables()) {
-                command.add("--exclude-table-data=" + table);
+            command.add(swing ? "--schema=swing" : "--exclude-schema=swing");
+            if (!swing) {
+                for (String table : excludedTables()) {
+                    command.add("--exclude-table-data=" + table);
+                }
             }
             command.add("-f");
             command.add(targetFile.toString());
@@ -247,27 +260,40 @@ public class DatabaseBackupService {
         return databaseName + "_" + dateIso + ".dump";
     }
 
+    static String swingBackupFileName(String databaseName, String dateIso) {
+        return databaseName + "_swing_" + dateIso + ".dump";
+    }
+
+    static boolean isSwingDump(String fileName) {
+        return fileName.contains("_swing_");
+    }
+
     /**
      * Purges backup files beyond the retention limit, keeping the newest N files.
      */
     public int purgeOldBackups(Path targetDir) {
         try {
             File[] files = targetDir.toFile().listFiles((dir, name) -> name.endsWith(".dump"));
-            if (files == null || files.length <= retentionFiles) {
+            if (files == null) {
                 return 0;
             }
-
-            List<File> fileList = new ArrayList<>(Arrays.asList(files));
-            fileList.sort(Comparator.comparingLong(File::lastModified).reversed());
-
             int deleted = 0;
-            for (int i = retentionFiles; i < fileList.size(); i++) {
-                File toDelete = fileList.get(i);
-                if (toDelete.delete()) {
-                    log.info("[BACKUP] Purged expired backup file: {}", toDelete.getName());
-                    deleted++;
-                } else {
-                    log.warn("[BACKUP] Failed to delete expired backup file: {}", toDelete.getName());
+            for (boolean swing : new boolean[]{false, true}) {      // the two kinds of dump are kept separately: the newest N of each
+                List<File> fileList = new ArrayList<>();
+                for (File f : files) {
+                    if (isSwingDump(f.getName()) == swing) {
+                        fileList.add(f);
+                    }
+                }
+                fileList.sort(Comparator.comparingLong(File::lastModified).reversed());
+                for (int i = retentionFiles; i < fileList.size(); i++) {
+                    File toDelete = fileList.get(i);
+                    if (toDelete.delete()) {
+                        log.info("[BACKUP] Purged expired backup file: {}", toDelete.getName());
+                        deleted++;
+                    } else {
+                        log.warn("[BACKUP] Failed to delete expired backup file: {}", toDelete.getName());
+                    }
                 }
             }
             return deleted;

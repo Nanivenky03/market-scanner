@@ -42,6 +42,33 @@ class DatabaseBackupServiceTest {
     }
 
     @Test
+    @DisplayName("GIVEN 12 database and 12 swing dumps WHEN purged THEN each kind keeps its own 10 newest")
+    void swingAndDatabaseDumpsAreRetainedSeparately(@TempDir Path tempDir) throws IOException {
+        DatabaseBackupService service = new DatabaseBackupService();
+        ReflectionTestUtils.setField(service, "retentionFiles", 10);
+        for (int i = 1; i <= 12; i++) {
+            Path db = tempDir.resolve("mithron_prod_2026-10-" + String.format("%02d", i) + ".dump");
+            Path sw = tempDir.resolve(DatabaseBackupService.swingBackupFileName("mithron_prod", "2026-10-" + String.format("%02d", i)));
+            Files.writeString(db, "d");
+            Files.writeString(sw, "s");
+            db.toFile().setLastModified(System.currentTimeMillis() - (13 - i) * 100_000L);
+            sw.toFile().setLastModified(System.currentTimeMillis() - (13 - i) * 100_000L);
+        }
+        assertEquals(4, service.purgeOldBackups(tempDir));
+        assertEquals(10, tempDir.toFile().listFiles((d, n) -> n.endsWith(".dump") && DatabaseBackupService.isSwingDump(n)).length);
+        assertEquals(10, tempDir.toFile().listFiles((d, n) -> n.endsWith(".dump") && !DatabaseBackupService.isSwingDump(n)).length);
+        assertFalse(Files.exists(tempDir.resolve("mithron_prod_swing_2026-10-01.dump")));
+        assertFalse(Files.exists(tempDir.resolve("mithron_prod_2026-10-02.dump")));
+    }
+
+    @Test
+    void theSwingDumpHasItsOwnName() {
+        assertEquals("mithron_prod_swing_2026-11-29.dump", DatabaseBackupService.swingBackupFileName("mithron_prod", "2026-11-29"));
+        assertTrue(DatabaseBackupService.isSwingDump("mithron_prod_swing_2026-11-29.dump"));
+        assertFalse(DatabaseBackupService.isSwingDump("mithron_prod_2026-11-29.dump"));
+    }
+
+    @Test
     @DisplayName("GIVEN non-existent backup directory WHEN createBackup called THEN directory is auto-created")
     void testBackupDirectoryAutoCreation(@TempDir Path tempDir) {
         Path nonExistent = tempDir.resolve("auto_created_backups");
