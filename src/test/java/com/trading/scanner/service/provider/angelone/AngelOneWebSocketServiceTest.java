@@ -45,6 +45,16 @@ class AngelOneWebSocketServiceTest {
     }
 
     @Test
+    void isUnauthorized_shouldDetectA401HandshakeAnywhereInTheCauseChain() {
+        Exception handshake = new java.util.concurrent.ExecutionException(
+                new RuntimeException("handshake failed",
+                        new RuntimeException("Unexpected HTTP response status code 401")));
+        org.junit.jupiter.api.Assertions.assertTrue(AngelOneWebSocketService.isUnauthorized(handshake));
+        org.junit.jupiter.api.Assertions.assertFalse(AngelOneWebSocketService.isUnauthorized(
+                new java.util.concurrent.ExecutionException(new RuntimeException("Unexpected HTTP response status code 503"))));
+    }
+
+    @Test
     void handleParsedTick_shouldUpdateSnapshotAndIngestCandleTick() {
         AngelOneTickParserService.NormalizedTick tick = new AngelOneTickParserService.NormalizedTick(
                 "WIPRO",

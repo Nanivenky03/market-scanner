@@ -214,6 +214,33 @@ public class DatabaseMarketReplayLoader implements AutoCloseable {
         return baselines;
     }
 
+    /** All stored daily bars, grouped by symbol and ordered by date (about 64k rows). Read-only. */
+    public Map<String, List<com.trading.scanner.model.StockPrice>> loadStockPrices() {
+        String sql = "SELECT symbol, date, open_price, high_price, low_price, close_price, adj_close, volume "
+                + "FROM stock_prices ORDER BY symbol, date";
+        Map<String, List<com.trading.scanner.model.StockPrice>> map = new HashMap<>();
+        try (PreparedStatement stmt = connection.prepareStatement(sql);
+             ResultSet rs = stmt.executeQuery()) {
+            while (rs.next()) {
+                Number volume = (Number) rs.getObject("volume");
+                com.trading.scanner.model.StockPrice p = com.trading.scanner.model.StockPrice.builder()
+                        .symbol(rs.getString("symbol"))
+                        .date(java.time.LocalDate.parse(rs.getString("date")))
+                        .openPrice((Double) rs.getObject("open_price"))
+                        .highPrice((Double) rs.getObject("high_price"))
+                        .lowPrice((Double) rs.getObject("low_price"))
+                        .closePrice((Double) rs.getObject("close_price"))
+                        .adjClose((Double) rs.getObject("adj_close"))
+                        .volume(volume != null ? volume.intValue() : null)
+                        .build();
+                map.computeIfAbsent(p.getSymbol(), k -> new ArrayList<>()).add(p);
+            }
+        } catch (SQLException e) {
+            throw new RuntimeException("Failed to load stock prices", e);
+        }
+        return map;
+    }
+
     public Map<String, String> loadSectorMappings() {
         String sql = "SELECT symbol, sector_index_symbol FROM stock_sector_classification WHERE is_active = true";
         Map<String, String> map = new HashMap<>();

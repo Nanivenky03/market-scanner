@@ -93,6 +93,28 @@ class AngelOneSessionServiceTest {
         }
 
         @Test
+        void createSessionTokens_shouldLogInAgainWhenCachedSessionIsOlderThanMaxAge() {
+                var loginResponse = new AngelOneAuthDtos.AngelOneLoginResponse(
+                                true, "SUCCESS", null,
+                                new AngelOneAuthDtos.AngelOneLoginResponse.AngelOneLoginData("jwt-123", "refresh-123",
+                                                "feed-123"));
+                when(angelOneApiExecutor.postJson(
+                                eq(AngelOneApiExecutor.ApiEndpoint.AUTH_LOGIN),
+                                anyString(), anyMap(), any(),
+                                eq(AngelOneAuthDtos.AngelOneLoginResponse.class))).thenReturn(loginResponse);
+
+                sessionService.createSessionTokens();
+                sessionService.createSessionTokens();
+                verify(angelOneApiExecutor, times(1)).postJson(any(), anyString(), anyMap(), any(), any());
+
+                // same JVM the next morning: the cached session must not be reused
+                when(timeProvider.nowDateTime()).thenReturn(LocalDateTime.of(2026, 9, 27, 10, 0)
+                                .plus(AngelOneSessionService.MAX_CACHED_SESSION_AGE).plusMinutes(1));
+                sessionService.createSessionTokens();
+                verify(angelOneApiExecutor, times(2)).postJson(any(), anyString(), anyMap(), any(), any());
+        }
+
+        @Test
         void executeSmartApiProxy_shouldHandleMissingEndpoint() {
                 var request = new AngelOneAuthDtos.SmartApiProxyRequest("GET", "  ", null, null);
                 var response = sessionService.executeSmartApiProxy(request);

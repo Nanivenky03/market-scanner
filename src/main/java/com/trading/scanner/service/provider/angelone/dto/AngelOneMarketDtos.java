@@ -104,7 +104,25 @@ public final class AngelOneMarketDtos {
                         Double avgPrice,
                         Long tradeVolume,
                         Double totalTradedValue,
-                        Double totalTradedVolume) {
+                        Double totalTradedVolume,
+                        AngelOneDepth depth,
+                        Double upperCircuit,
+                        Double lowerCircuit) {
+
+                /** The shape before the order book was read: callers that do not need depth. */
+                public AngelOneMarketQuoteItem(String exchange, String tradingSymbol, String symbolToken, Double open, Double high, Double low, Double close,
+                                Double ltp, Double avgPrice, Long tradeVolume, Double totalTradedValue, Double totalTradedVolume) {
+                        this(exchange, tradingSymbol, symbolToken, open, high, low, close, ltp, avgPrice, tradeVolume, totalTradedValue, totalTradedVolume, null, null, null);
+                }
+        }
+
+        /** The five best bids (buy) and asks (sell) of the FULL quote. */
+        @JsonIgnoreProperties(ignoreUnknown = true)
+        public record AngelOneDepth(List<AngelOneDepthLevel> buy, List<AngelOneDepthLevel> sell) {
+        }
+
+        @JsonIgnoreProperties(ignoreUnknown = true)
+        public record AngelOneDepthLevel(Double price, Long quantity, Long orders) {
         }
 
         @JsonIgnoreProperties(ignoreUnknown = true)

@@ -7,6 +7,9 @@ import com.trading.scanner.model.CandleTimeframe;
 import com.trading.scanner.model.DailyStockContext;
 import com.trading.scanner.model.MarketCandle;
 import com.trading.scanner.model.SimulatedPosition;
+import com.trading.scanner.model.StockSectorClassification;
+import com.trading.scanner.service.instrument.MarketIndexRegistry;
+import com.trading.scanner.service.instrument.SectorClassificationSyncService;
 import com.trading.scanner.model.VolumeTimeWindowBaseline;
 import com.trading.scanner.position.PositionManagerService;
 import com.trading.scanner.repository.DailyStockContextRepository;
@@ -61,6 +64,8 @@ public class StrategyPerformanceReplayRunner {
     private final double initialCapital;
     private final IntrabarOrder intrabarOrder;
     private Consumer<Decision> decisionObserver;
+    private Map<String, String> sectorIndexBySymbol;
+    private final MarketIndexRegistry indexRegistry = new MarketIndexRegistry();
 
     public StrategyPerformanceReplayRunner() {
         this(50000.0);
@@ -77,6 +82,14 @@ public class StrategyPerformanceReplayRunner {
         BrokerChargesCalculator.setActiveBroker("ANGEL_ONE".equalsIgnoreCase(brokerProp)
                 ? BrokerChargesCalculator.BrokerModel.ANGEL_ONE
                 : BrokerChargesCalculator.BrokerModel.KOTAK_NEO);
+    }
+
+    /**
+     * Optional stock -> sector index mapping. When set, the production StockContextCache computes the sector
+     * index distance from the replayed sector index candles exactly as it does live.
+     */
+    public void setSectorIndexBySymbol(Map<String, String> sectorIndexBySymbol) {
+        this.sectorIndexBySymbol = sectorIndexBySymbol;
     }
 
     public void setDecisionObserver(Consumer<Decision> decisionObserver) {
@@ -181,8 +194,22 @@ public class StrategyPerformanceReplayRunner {
         TradingCalendar calendar = Mockito.mock(TradingCalendar.class);
         when(calendar.isTradingDay(any())).thenReturn(true);
 
+        SectorClassificationSyncService sectorService = null;
+        if (sectorIndexBySymbol != null) {
+            sectorService = Mockito.mock(SectorClassificationSyncService.class);
+            Map<String, String> mapping = sectorIndexBySymbol;
+            when(sectorService.getClassification(anyString())).thenAnswer(inv -> {
+                String sym = inv.getArgument(0);
+                String idx = mapping.get(sym);
+                return idx == null
+                        ? Optional.empty()
+                        : Optional.of(StockSectorClassification.builder()
+                                .symbol(sym).macroSector(idx).sectorIndexSymbol(idx).build());
+            });
+        }
         StockContextCache cache = new StockContextCache(
-                Mockito.mock(MarketCandleRepository.class), Mockito.mock(DailyStockContextRepository.class));
+                Mockito.mock(MarketCandleRepository.class), Mockito.mock(DailyStockContextRepository.class),
+                sectorService, null);
         cache.setVolumeBaselineService(baselineService(day, calendar, clock));
         for (DailyStockContext daily : day.getDailyContexts().values()) {
             cache.updateDailyContext(daily);
@@ -191,9 +218,8 @@ public class StrategyPerformanceReplayRunner {
         MasterMarketFilterService marketFilter = new MasterMarketFilterService(
                 Mockito.mock(MarketCandleRepository.class), clock, cache);
 
-        LiveStrategyExecutionConductor conductor = new LiveStrategyExecutionConductor(
-                cache, fchb, marketFilter, exec.getOrderExecutionService(), positions,
-                exec.getOrderAdapter(), exec.getLockManager(), clock, calendar);
+        LiveStrategyExecutionConductor conductor =
+                createConductor(cache, fchb, marketFilter, exec, clock, calendar);
 
         Map<LocalTime, List<MarketCandle>> oneMin = byStartTime(day.getCandles1m());
         Map<LocalTime, List<MarketCandle>> fiveMin = byStartTime(day.getCandles5m());
@@ -235,13 +261,13 @@ public class StrategyPerformanceReplayRunner {
             Map<String, MarketCandle> fiveNow = fiveBoundary ? bySymbol(fiveMin.get(close.minusMinutes(5))) : Map.of();
             Map<String, MarketCandle> fifteenNow = fifteenBoundary ? bySymbol(fifteenMin.get(close.minusMinutes(15))) : Map.of();
 
-            Set<String> symbolsThisMinute = new TreeSet<>(benchmarkFirstComparator());
+            Set<String> symbolsThisMinute = new TreeSet<>(indicesFirstComparator());
             symbolsThisMinute.addAll(oneNow.keySet());
             symbolsThisMinute.addAll(fiveNow.keySet());
             symbolsThisMinute.addAll(fifteenNow.keySet());
 
             for (String symbol : symbolsThisMinute) {
-                boolean isIndex = BENCHMARK.equals(symbol);
+                boolean isIndex = indexRegistry.isRegisteredIndex(symbol);
                 MarketCandle c1 = oneNow.get(symbol);
                 if (c1 != null) {
                     lastClose.put(symbol, c1.getClosePrice());
@@ -287,6 +313,16 @@ public class StrategyPerformanceReplayRunner {
         }
 
         return buildReport(day, startingCapital, exec, entryTimes, exitTimes, target1Seen, peakSeen);
+    }
+
+    /** Research hook: scenarios may supply a conductor variant. The default is the production class itself. */
+    protected LiveStrategyExecutionConductor createConductor(StockContextCache cache, FchbStrategy fchb,
+                                                             MasterMarketFilterService marketFilter,
+                                                             TestReplayExecutionContext exec,
+                                                             TimeProvider clock, TradingCalendar calendar) {
+        return new LiveStrategyExecutionConductor(
+                cache, fchb, marketFilter, exec.getOrderExecutionService(), exec.getPositionManagerService(),
+                exec.getOrderAdapter(), exec.getLockManager(), clock, calendar);
     }
 
     private void observeDecision(StockContextCache cache, MasterMarketFilterService marketFilter, FchbStrategy fchb,
@@ -412,27 +448,31 @@ public class StrategyPerformanceReplayRunner {
         return map;
     }
 
-    private static List<MarketCandle> sortedBenchmarkFirst(List<MarketCandle> candles) {
+    private List<MarketCandle> sortedBenchmarkFirst(List<MarketCandle> candles) {
         if (candles == null) {
             return List.of();
         }
         List<MarketCandle> sorted = new ArrayList<>(candles);
-        sorted.sort(Comparator.comparing(MarketCandle::getSymbol, benchmarkFirstComparator()));
+        sorted.sort(Comparator.comparing(MarketCandle::getSymbol, indicesFirstComparator()));
         return sorted;
     }
 
-    private static Comparator<String> benchmarkFirstComparator() {
+    /** NIFTY first, then the other registered indices, then stocks alphabetically (indices are queued ahead live). */
+    private Comparator<String> indicesFirstComparator() {
         return (a, b) -> {
             if (a.equals(b)) {
                 return 0;
             }
-            if (BENCHMARK.equals(a)) {
-                return -1;
-            }
-            if (BENCHMARK.equals(b)) {
-                return 1;
-            }
-            return a.compareTo(b);
+            int ra = rank(a);
+            int rb = rank(b);
+            return ra != rb ? Integer.compare(ra, rb) : a.compareTo(b);
         };
+    }
+
+    private int rank(String symbol) {
+        if (BENCHMARK.equals(symbol)) {
+            return 0;
+        }
+        return indexRegistry.isRegisteredIndex(symbol) ? 1 : 2;
     }
 }

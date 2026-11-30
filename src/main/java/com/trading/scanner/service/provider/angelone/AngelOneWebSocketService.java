@@ -22,6 +22,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionStage;
+import java.util.concurrent.ExecutionException;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.ScheduledFuture;
@@ -95,15 +96,19 @@ public class AngelOneWebSocketService {
 
             AngelOneAuthDtos.AngelOneSessionTokens sessionTokens = angelOneSessionService.createSessionTokens();
 
-            future = httpClient.newWebSocketBuilder()
-                    .connectTimeout(Duration.ofSeconds(20))
-                    .header("Authorization", "Bearer " + sessionTokens.jwtToken())
-                    .header("x-api-key", properties.apiKey())
-                    .header("x-client-code", properties.clientId())
-                    .header("x-feed-token", sessionTokens.feedToken())
-                    .buildAsync(URI.create(properties.websocketUrl()), new SocketListener());
-
-            webSocket = future.get(20, TimeUnit.SECONDS);
+            future = openSocket(sessionTokens);
+            try {
+                webSocket = future.get(20, TimeUnit.SECONDS);
+            } catch (ExecutionException ex) {
+                if (!isUnauthorized(ex)) {
+                    throw ex;
+                }
+                // A cached session that Angel One no longer accepts never recovers by retrying with the same tokens.
+                log.warn("[WS] Angel One rejected the websocket handshake with 401; logging in again and retrying once");
+                sessionTokens = angelOneSessionService.refreshSessionTokens();
+                future = openSocket(sessionTokens);
+                webSocket = future.get(20, TimeUnit.SECONDS);
+            }
 
             return status();
         } catch (InterruptedException ex) {
@@ -114,6 +119,29 @@ public class AngelOneWebSocketService {
             handleConnectFailure(future, ex);
             throw new ProviderException("Failed to connect Angel One websocket", ex);
         }
+    }
+
+    private CompletableFuture<WebSocket> openSocket(AngelOneAuthDtos.AngelOneSessionTokens sessionTokens) {
+        return httpClient.newWebSocketBuilder()
+                .connectTimeout(Duration.ofSeconds(20))
+                .header("Authorization", "Bearer " + sessionTokens.jwtToken())
+                .header("x-api-key", properties.apiKey())
+                .header("x-client-code", properties.clientId())
+                .header("x-feed-token", sessionTokens.feedToken())
+                .buildAsync(URI.create(properties.websocketUrl()), new SocketListener());
+    }
+
+    static boolean isUnauthorized(Throwable error) {
+        for (Throwable t = error; t != null; t = t.getCause()) {
+            String message = t.getMessage();
+            if (message != null && message.contains("status code 401")) {
+                return true;
+            }
+            if (t.getCause() == t) {
+                break;
+            }
+        }
+        return false;
     }
 
     private void handleConnectFailure(CompletableFuture<WebSocket> future, Exception ex) {

@@ -9,6 +9,7 @@ import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Service;
 
+import java.time.Duration;
 import java.time.LocalDateTime;
 import java.util.LinkedHashMap;
 import java.util.Locale;
@@ -24,6 +25,8 @@ public class AngelOneSessionService {
     private final AngelOneApiExecutor angelOneApiExecutor;
     private final TimeProvider timeProvider;
     private final ObjectMapper objectMapper;
+
+    static final Duration MAX_CACHED_SESSION_AGE = Duration.ofHours(4);
 
     private volatile AngelOneAuthDtos.AngelOneSessionTokens cachedSessionTokens;
     private volatile LocalDateTime lastLoginAt;
@@ -41,11 +44,23 @@ public class AngelOneSessionService {
     public synchronized AngelOneAuthDtos.AngelOneSessionTokens createSessionTokens() {
         validateBaseConfig();
 
-        if (cachedSessionTokens != null) {
+        if (cachedSessionTokens != null && !isCachedSessionStale()) {
             return cachedSessionTokens;
         }
 
+        if (cachedSessionTokens != null) {
+            log.info("[ANGEL_SESSION] Cached session is older than {}; logging in again", MAX_CACHED_SESSION_AGE);
+        }
         return refreshSessionTokens();
+    }
+
+    /** Angel One tokens do not live through a day; a JVM that stays up overnight must not keep serving yesterday's session. */
+    private boolean isCachedSessionStale() {
+        LocalDateTime loggedInAt = lastLoginAt;
+        if (loggedInAt == null) {
+            return true;
+        }
+        return loggedInAt.plus(MAX_CACHED_SESSION_AGE).isBefore(timeProvider.nowDateTime());
     }
 
     public synchronized AngelOneAuthDtos.AngelOneSessionTokens createSessionTokens(String manualTotp) {
